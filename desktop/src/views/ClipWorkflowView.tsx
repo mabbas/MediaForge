@@ -55,18 +55,23 @@ export const ClipWorkflowView: React.FC<ClipWorkflowViewProps> = ({
               id: a.id,
               name: a.filename,
               duration: a.duration_seconds || 0,
-              sourceRef: a.storage_path || a.id,
+              sourceRef: `artifact:${a.id}`,
             });
           }
         }
 
         if (dls.status === 'fulfilled') {
           for (const d of dls.value.jobs) {
+            // Prefer completed downloads; also allow rows that already have a file_path
+            // (covers DB rows repaired after a stuck "downloading" status).
+            const status = (d.status || '').toLowerCase();
+            const hasFile = Boolean(d.file_path);
+            if (!hasFile && !['completed', 'finished', 'succeeded'].includes(status)) continue;
             list.push({
               id: d.id,
               name: d.title || d.filename || `Download ${d.id}`,
               duration: d.duration || 0,
-              sourceRef: d.filename ? `downloads/${d.filename}` : d.id,
+              sourceRef: `job:${d.id}`,
             });
           }
         }
@@ -86,7 +91,17 @@ export const ClipWorkflowView: React.FC<ClipWorkflowViewProps> = ({
       setSourceDuration(initialDuration);
     }
     if (initialSource) {
-      setSource(initialSource);
+      // Normalize legacy fabricated paths or bare UUIDs into job:/artifact: refs.
+      const trimmed = initialSource.trim();
+      const uuidOnly = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      const fakeDownloadPath = /^downloads\/download_([0-9a-f-]{36})\.mp4$/i.exec(trimmed);
+      if (fakeDownloadPath) {
+        setSource(`job:${fakeDownloadPath[1]}`);
+      } else if (uuidOnly.test(trimmed)) {
+        setSource(`job:${trimmed}`);
+      } else {
+        setSource(trimmed);
+      }
     }
   }, [initialSource, initialDuration]);
 
@@ -167,54 +182,48 @@ export const ClipWorkflowView: React.FC<ClipWorkflowViewProps> = ({
   };
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
-      {/* Header */}
-      <div>
-        <h2 className="text-xl font-bold text-white flex items-center space-x-2">
-          <Scissors className="w-5 h-5 text-emerald-400" />
-          <span>Extract Video Clip</span>
+    <div className="max-w-3xl mx-auto space-y-5">
+      <div className="mf-panel-pad">
+        <h2 className="font-display text-lg font-bold text-ink-900 flex items-center gap-2">
+          <Scissors className="w-5 h-5 text-brand-600" />
+          Extract video clip
         </h2>
-        <p className="text-xs text-slate-400 mt-1">
+        <p className="text-sm text-ink-500 mt-1">
           Submit an asynchronous media processing job to extract a frame-accurate clip segment.
         </p>
       </div>
 
-      {/* Success Notification */}
       {submitResult && (
-        <div className="p-5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 space-y-3">
-          <div className="flex items-center space-x-3">
-            <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
+        <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-100 text-emerald-800 space-y-3">
+          <div className="flex items-center gap-3">
+            <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
             <div>
-              <div className="font-semibold text-sm">Clip Job Accepted (HTTP 202)</div>
-              <div className="text-xs text-emerald-400/80 font-mono mt-0.5">
+              <div className="font-semibold text-sm">Clip job accepted (HTTP 202)</div>
+              <div className="text-xs text-emerald-700 font-mono mt-0.5">
                 Job ID: {submitResult.job_id} • Status: {submitResult.status}
               </div>
             </div>
           </div>
-          <div className="flex items-center space-x-3 pt-2 border-t border-emerald-500/20">
+          <div className="flex items-center gap-3 pt-2 border-t border-emerald-200">
             <button
               onClick={() => {
                 onViewJob(submitResult.job_id);
                 onNavigate('jobs');
               }}
-              className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-semibold rounded-lg text-xs flex items-center space-x-1.5 transition-colors"
+              className="mf-btn-primary"
             >
-              <span>Track Job in Background Jobs</span>
+              <span>Track job in background jobs</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
-            <button
-              onClick={() => setSubmitResult(null)}
-              className="px-3 py-1.5 text-xs text-slate-400 hover:text-white"
-            >
+            <button onClick={() => setSubmitResult(null)} className="mf-btn-ghost text-xs">
               Dismiss
             </button>
           </div>
         </div>
       )}
 
-      {/* Validation Error Alert */}
       {validationError && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start space-x-3 text-rose-400 text-xs">
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-100 flex items-start gap-3 text-rose-700 text-sm">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <div>
             <span className="font-semibold">Validation error: </span>
@@ -223,20 +232,17 @@ export const ClipWorkflowView: React.FC<ClipWorkflowViewProps> = ({
         </div>
       )}
 
-      {/* Form */}
-      <form onSubmit={handleValidateAndSubmit} className="bg-slate-950/60 border border-slate-800 rounded-xl p-6 space-y-5">
+      <form onSubmit={handleValidateAndSubmit} className="mf-panel-pad space-y-5">
         {/* Source Media Picker */}
         <div>
-          <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-            Source Video
-          </label>
+          <label className="mf-label">Source video</label>
 
           {availableMedia.length > 0 && (
             <div className="mb-2">
               <select
                 value={source}
                 onChange={(e) => handleSelectMedia(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-emerald-500"
+                className="mf-select text-sm"
               >
                 <option value="">-- Choose from your Library or enter below --</option>
                 {availableMedia.map((m) => (
@@ -248,7 +254,7 @@ export const ClipWorkflowView: React.FC<ClipWorkflowViewProps> = ({
             </div>
           )}
 
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center gap-2">
             <input
               type="text"
               required
@@ -259,20 +265,16 @@ export const ClipWorkflowView: React.FC<ClipWorkflowViewProps> = ({
                 if (found) setSourceDuration(found.duration);
               }}
               placeholder="Source path, library ID, or direct URL..."
-              className="flex-1 px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono transition-colors"
+              className="mf-input flex-1 font-mono text-[13px]"
             />
-            <button
-              type="button"
-              onClick={() => onNavigate('media')}
-              className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg border border-slate-700 transition-colors shrink-0"
-            >
-              Browse Library
+            <button type="button" onClick={() => onNavigate('media')} className="mf-btn-secondary shrink-0">
+              Browse library
             </button>
           </div>
 
           {sourceDuration > 0 && (
-            <div className="mt-1 text-[11px] text-slate-400">
-              Source duration: <span className="font-semibold text-emerald-400">{Math.floor(sourceDuration)}s</span>
+            <div className="mt-1 text-[11px] text-ink-500">
+              Source duration: <span className="font-semibold text-brand-700">{Math.floor(sourceDuration)}s</span>
             </div>
           )}
         </div>
@@ -280,35 +282,31 @@ export const ClipWorkflowView: React.FC<ClipWorkflowViewProps> = ({
         {/* Start and End Times */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Start Time (HH:MM:SS or Sec)
-            </label>
+            <label className="mf-label">Start time (HH:MM:SS or sec)</label>
             <div className="relative">
-              <Clock className="w-3.5 h-3.5 absolute left-3 top-3 text-slate-500" />
+              <Clock className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
               <input
                 type="text"
                 required
                 value={startTime}
                 onChange={(e) => setStartTime(e.target.value)}
                 placeholder="00:00:00"
-                className="w-full pl-9 pr-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:border-emerald-500 transition-colors"
+                className="mf-input pl-9 font-mono text-[13px]"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              End Time (HH:MM:SS or Sec)
-            </label>
+            <label className="mf-label">End time (HH:MM:SS or sec)</label>
             <div className="relative">
-              <Clock className="w-3.5 h-3.5 absolute left-3 top-3 text-slate-500" />
+              <Clock className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
               <input
                 type="text"
                 required
                 value={endTime}
                 onChange={(e) => setEndTime(e.target.value)}
                 placeholder="00:01:30"
-                className="w-full pl-9 pr-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:border-emerald-500 transition-colors"
+                className="mf-input pl-9 font-mono text-[13px]"
               />
             </div>
           </div>
@@ -316,25 +314,23 @@ export const ClipWorkflowView: React.FC<ClipWorkflowViewProps> = ({
 
         {/* Cut Mode Toggle */}
         <div>
-          <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-            Extraction Precision Mode
-          </label>
+          <label className="mf-label">Extraction precision mode</label>
           <div className="grid grid-cols-2 gap-3">
             <div
               onClick={() => setMode('precise')}
               className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
                 mode === 'precise'
-                  ? 'bg-emerald-500/15 border-emerald-500/50 text-white'
-                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                  ? 'bg-brand-50 border-brand-300 text-ink-900'
+                  : 'bg-white border-ink-200 text-ink-600 hover:border-ink-300'
               }`}
             >
               <div className="flex items-center justify-between mb-1">
-                <span className="font-semibold text-xs">Precise Mode (Default)</span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-medium">
+                <span className="font-semibold text-xs">Precise mode (default)</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
                   Accurate
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-ink-500">
                 Full re-encode cut. Guarantees frame-accurate cuts at exact millisecond boundaries.
               </p>
             </div>
@@ -343,33 +339,30 @@ export const ClipWorkflowView: React.FC<ClipWorkflowViewProps> = ({
               onClick={() => setMode('fast')}
               className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
                 mode === 'fast'
-                  ? 'bg-emerald-500/15 border-emerald-500/50 text-white'
-                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                  ? 'bg-brand-50 border-brand-300 text-ink-900'
+                  : 'bg-white border-ink-200 text-ink-600 hover:border-ink-300'
               }`}
             >
               <div className="flex items-center justify-between mb-1">
-                <span className="font-semibold text-xs">Fast Mode</span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-400 font-medium">
+                <span className="font-semibold text-xs">Fast mode</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-violet-50 text-violet-700 border border-violet-200 font-medium">
                   Instant
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-ink-500">
                 Stream copy without re-encoding. Cuts occur on nearest I-frame keyframes.
               </p>
             </div>
           </div>
         </div>
 
-        {/* Format and Resolution */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-800/80">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-ink-100">
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Output Container Format
-            </label>
+            <label className="mf-label">Output container format</label>
             <select
               value={outputFormat}
               onChange={(e) => setOutputFormat(e.target.value as 'mp4' | 'mkv' | 'webm')}
-              className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-emerald-500"
+              className="mf-select text-sm"
             >
               <option value="mp4">MP4 (H.264 / AAC - Universal)</option>
               <option value="mkv">MKV (Matroska)</option>
@@ -378,34 +371,27 @@ export const ClipWorkflowView: React.FC<ClipWorkflowViewProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Resolution (Optional)
-            </label>
+            <label className="mf-label">Resolution (optional)</label>
             <input
               type="text"
               value={resolution}
               onChange={(e) => setResolution(e.target.value)}
               placeholder="e.g. 1920x1080 or leave blank"
-              className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:border-emerald-500"
+              className="mf-input font-mono text-[13px]"
             />
           </div>
         </div>
 
-        {/* Submit */}
-        <button
-          type="submit"
-          disabled={isSubmitting}
-          className="w-full py-2.5 px-4 bg-emerald-500 hover:bg-emerald-600 disabled:bg-emerald-500/50 text-slate-950 font-semibold rounded-lg text-xs flex items-center justify-center space-x-2 transition-all shadow-md shadow-emerald-500/20 active:scale-[0.99]"
-        >
+        <button type="submit" disabled={isSubmitting} className="mf-btn-primary w-full justify-center">
           {isSubmitting ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Submitting Job to Background Worker...</span>
+              <span>Submitting job to background worker…</span>
             </>
           ) : (
             <>
               <Scissors className="w-4 h-4" />
-              <span>Submit Asynchronous Clip Job</span>
+              <span>Submit asynchronous clip job</span>
             </>
           )}
         </button>

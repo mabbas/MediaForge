@@ -1,20 +1,213 @@
+@import '@fontsource-variable/plus-jakarta-sans';
+@import '@fontsource-variable/outfit';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --mf-canvas: #f4f6f8;
+  --mf-surface: #ffffff;
+  --mf-border: #e5e9ef;
+  --mf-ink: #0f172a;
+  --mf-muted: #64748b;
+  --mf-brand: #0d9488;
+  --mf-ring: rgba(13, 148, 136, 0.22);
+}
+
 @layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+    color: var(--mf-ink);
+    background: var(--mf-canvas);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  ::selection {
+    background: rgba(20, 184, 166, 0.22);
+  }
+
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 10px;
+    height: 10px;
   }
   ::-webkit-scrollbar-track {
-    background: #0f172a;
+    background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: #334155;
-    border-radius: 3px;
+    background: #d0d7e0;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: 999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #475569;
+    background: #aeb8c5;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+}
+
+@layer components {
+  /* Surfaces */
+  .mf-panel {
+    @apply bg-surface border border-ink-200/90 rounded-xl shadow-panel;
+  }
+
+  .mf-panel-pad {
+    @apply mf-panel p-4;
+  }
+
+  .mf-section-title {
+    @apply text-[13px] font-semibold text-ink-900;
+  }
+
+  .mf-section-link {
+    @apply text-[12px] font-semibold text-brand-700 hover:text-brand-800 hover:underline;
+  }
+
+  .mf-meta {
+    @apply text-[12px] text-ink-500;
+  }
+
+  /* Forms — desktop density */
+  .mf-label {
+    @apply block text-[11px] font-semibold tracking-wide text-ink-500 mb-1;
+  }
+
+  .mf-input {
+    @apply w-full h-9 px-3 bg-white border border-ink-200 rounded-lg text-[13px] text-ink-900
+      placeholder:text-ink-400 shadow-soft
+      focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-[var(--mf-ring)];
+  }
+
+  .mf-select {
+    @apply w-full h-9 px-3 bg-white border border-ink-200 rounded-lg text-[13px] text-ink-800
+      shadow-soft focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-[var(--mf-ring)];
+  }
+
+  /* Buttons */
+  .mf-btn {
+    @apply inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg text-[12.5px] font-semibold
+      border border-transparent transition disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap;
+  }
+
+  .mf-btn-primary {
+    @apply mf-btn bg-brand-600 text-white hover:bg-brand-700 active:bg-brand-800;
+  }
+
+  .mf-btn-secondary {
+    @apply mf-btn bg-white text-ink-700 border-ink-200 hover:bg-ink-50 hover:border-ink-300;
+  }
+
+  .mf-btn-ghost {
+    @apply mf-btn bg-transparent text-ink-600 hover:bg-ink-100/80 border-transparent;
+  }
+
+  .mf-btn-danger {
+    @apply mf-btn bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100;
+  }
+
+  .mf-chip {
+    @apply inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[11.5px] font-semibold border;
+  }
+
+  /* Deto-like KPI tiles */
+  .mf-kpi {
+    @apply relative overflow-hidden rounded-xl text-white shadow-panel bg-kpi p-4 min-h-[112px] text-left;
+  }
+
+  .mf-kpi::after {
+    content: '';
+    position: absolute;
+    right: -24px;
+    bottom: -36px;
+    width: 120px;
+    height: 120px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  /* Operational health strip */
+  .mf-health {
+    @apply flex flex-wrap items-center gap-x-5 gap-y-1.5 px-3.5 py-2 rounded-lg
+      bg-[#e8f8f2] border border-[#c9efe0] text-[12.5px] text-[#0f6b57];
+  }
+
+  /* Quick create actions */
+  .mf-quick {
+    @apply inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-[12.5px] font-semibold
+      bg-white border border-ink-200 text-ink-700 hover:border-brand-400 hover:text-brand-700 transition;
+  }
+
+  /* Filter pills (Action Center) */
+  .mf-pill {
+    @apply h-7 px-3 rounded-full text-[12px] font-semibold border transition;
+  }
+
+  .mf-pill-active {
+    @apply mf-pill bg-brand-600 text-white border-brand-600;
+  }
+
+  .mf-pill-idle {
+    @apply mf-pill bg-white text-ink-600 border-ink-200 hover:border-ink-300;
+  }
+
+  /* Data table */
+  .mf-table {
+    @apply w-full text-left text-[12.5px];
+  }
+
+  .mf-table thead {
+    @apply bg-ink-50/80 text-[11px] uppercase tracking-wide text-ink-500 font-semibold;
+  }
+
+  .mf-table th {
+    @apply px-3.5 py-2.5 border-b border-ink-200;
+  }
+
+  .mf-table td {
+    @apply px-3.5 py-2.5 border-b border-ink-100 align-middle;
+  }
+
+  .mf-table tbody tr:hover {
+    @apply bg-ink-50/70;
+  }
+
+  /* Progress */
+  .mf-progress {
+    @apply h-2 w-full rounded-full bg-ink-100 overflow-hidden;
+  }
+
+  .mf-progress > span {
+    @apply block h-full rounded-full bg-brand-500;
+  }
+
+  /* Alerts */
+  .mf-alert-danger {
+    @apply rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-rose-800;
+  }
+
+  .mf-alert-warn {
+    @apply rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-amber-900;
+  }
+
+  .mf-alert-ok {
+    @apply rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-emerald-800;
   }
 }

@@ -255,6 +255,15 @@ class GrabItDown:
         """Cancel a download with tenant/user ownership check."""
         return self._engine.cancel_job(job_id, tenant_id=tenant_id, user_id=user_id)
 
+    def remove_job(
+        self,
+        job_id: str,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> bool:
+        """Remove a download job from the in-memory engine after permanent delete."""
+        return self._engine.remove_job(job_id, tenant_id=tenant_id, user_id=user_id)
+
     def cancel_all(self) -> int:
         """Cancel all downloads."""
         return self._engine.cancel_all()

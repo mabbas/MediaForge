@@ -1,9 +1,77 @@
-import { app, BrowserWindow, ipcMain, protocol, shell, safeStorage } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  protocol,
+  shell,
+  safeStorage,
+  type MenuItemConstructorOptions,
+} from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import * as http from 'http';
 import * as https from 'https';
+
+interface AppPreferences {
+  videoLibraryPath?: string;
+  /** Resume playback where the user left off (default true). */
+  rememberPlaybackPosition?: boolean;
+  /** Map of media key -> last position in seconds. */
+  playbackPositions?: Record<string, number>;
+}
+
+function getPreferencesPath(): string {
+  return path.join(app.getPath('userData'), 'preferences.json');
+}
+
+function readPreferences(): AppPreferences {
+  try {
+    const p = getPreferencesPath();
+    if (!fs.existsSync(p)) return {};
+    return JSON.parse(fs.readFileSync(p, 'utf8')) as AppPreferences;
+  } catch {
+    return {};
+  }
+}
+
+function writePreferences(prefs: AppPreferences): void {
+  fs.writeFileSync(getPreferencesPath(), JSON.stringify(prefs, null, 2), 'utf8');
+}
+
+function getDefaultVideoLibraryPath(): string {
+  return path.join(app.getPath('videos'), 'MediaForge');
+}
+
+function getVideoLibraryPath(): string {
+  const prefs = readPreferences();
+  const configured = (prefs.videoLibraryPath || '').trim();
+  const root = configured || getDefaultVideoLibraryPath();
+  if (!fs.existsSync(root)) {
+    fs.mkdirSync(root, { recursive: true });
+  }
+  return root;
+}
+
+function sanitizeFilename(name: string): string {
+  const base = path.basename(name).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim();
+  return base || 'media.bin';
+}
+
+function uniquePath(dir: string, filename: string): string {
+  const safe = sanitizeFilename(filename);
+  let candidate = path.join(dir, safe);
+  if (!fs.existsSync(candidate)) return candidate;
+  const ext = path.extname(safe);
+  const stem = path.basename(safe, ext);
+  for (let i = 1; i < 1000; i++) {
+    candidate = path.join(dir, `${stem} (${i})${ext}`);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(dir, `${stem}-${Date.now()}${ext}`);
+}
 
 // Register custom protocol scheme as privileged before app is ready
 protocol.registerSchemesAsPrivileged([
@@ -94,6 +162,43 @@ function getUserCacheDir(tenantId: string, userId: string): string {
   return dir;
 }
 
+function resolveCachedMedia(artifactId: string): { artifactId: string; dir: string; filePath: string; filename: string } | null {
+  if (!activeSession?.user) return null;
+  const safeArtifactId = artifactId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const userDir = getUserCacheDir(activeSession.user.tenant_id, activeSession.user.user_id);
+  let targetDir = path.join(userDir, safeArtifactId);
+  let found = fs.existsSync(targetDir);
+
+  if (!found && (activeSession.user.role === 'owner' || activeSession.user.role === 'admin')) {
+    const tenantDir = getTenantDir(activeSession.user.tenant_id);
+    if (fs.existsSync(tenantDir)) {
+      for (const uFolder of fs.readdirSync(tenantDir)) {
+        const candidate = path.join(tenantDir, uFolder, safeArtifactId);
+        if (fs.existsSync(candidate)) {
+          targetDir = candidate;
+          found = true;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!found) return null;
+  const files = fs.readdirSync(targetDir).filter((f) => !f.endsWith('.part'));
+  if (files.length === 0) return null;
+  const filename = files[0];
+  const filePath = path.join(targetDir, filename);
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return null;
+  return { artifactId: safeArtifactId, dir: targetDir, filePath, filename };
+}
+
+function copyToVideoLibrary(sourcePath: string, preferredName?: string): string {
+  const libraryRoot = getVideoLibraryPath();
+  const dest = uniquePath(libraryRoot, preferredName || path.basename(sourcePath));
+  fs.copyFileSync(sourcePath, dest);
+  return dest;
+}
+
 function getSessionFilePath(): string {
   return path.join(app.getPath('userData'), 'session.vault');
 }
@@ -153,8 +258,9 @@ function createWindow(): void {
     height: 840,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: '#0f172a',
+    backgroundColor: '#f3f6f8',
     title: 'MediaForge Desktop',
+    fullscreenable: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -163,6 +269,34 @@ function createWindow(): void {
       webSecurity: true,
       allowRunningInsecureContent: false,
     },
+  });
+
+  // Native edit context menu for inputs/textareas (Cut / Copy / Paste / Select All)
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    const showEdit =
+      params.isEditable ||
+      (Boolean(params.selectionText) && params.selectionText.trim().length > 0);
+    if (!showEdit) {
+      return;
+    }
+
+    const template: MenuItemConstructorOptions[] = [];
+    if (params.isEditable) {
+      template.push(
+        { role: 'undo', enabled: params.editFlags.canUndo },
+        { role: 'redo', enabled: params.editFlags.canRedo },
+        { type: 'separator' },
+        { role: 'cut', enabled: params.editFlags.canCut },
+        { role: 'copy', enabled: params.editFlags.canCopy },
+        { role: 'paste', enabled: params.editFlags.canPaste },
+        { type: 'separator' },
+        { role: 'selectAll', enabled: params.editFlags.canSelectAll },
+      );
+    } else {
+      template.push({ role: 'copy', enabled: params.editFlags.canCopy });
+    }
+
+    Menu.buildFromTemplate(template).popup({ window: mainWindow ?? undefined });
   });
 
   // Strict Navigation Control
@@ -427,8 +561,38 @@ function setupCustomProtocol(): void {
   });
 }
 
+function installApplicationMenu(): void {
+  // Edit roles register OS accelerators (Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+A).
+  const template: MenuItemConstructorOptions[] = [
+    {
+      label: 'File',
+      submenu: [{ role: 'quit' }],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: isDev
+        ? [{ role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'togglefullscreen' }]
+        : [{ role: 'togglefullscreen' }],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 // App Lifecycle
 app.whenReady().then(() => {
+  installApplicationMenu();
   // Production Debugging Lockdown:
   // Packaged releases must NEVER allow remote debugging or inspection switches.
   // Fuses enforce Node-level lockdown, while this enforces Chromium command-line lockdown.
@@ -682,6 +846,7 @@ ipcMain.handle('media:check-cache', (event, { artifactId }: { artifactId: string
     isCached: true,
     mediaUrl: `mediaforge-media://playback/${safeArtifactId}`,
     sizeBytes: stat.size,
+    filename: files[0],
   };
 });
 
@@ -696,6 +861,280 @@ ipcMain.handle('media:clear-cache', (event) => {
     return false;
   }
 });
+
+ipcMain.handle('media:delete-cache', (event, { artifactId }: { artifactId: string }) => {
+  validateIpcSender(event);
+  if (!activeSession || !activeSession.user) return { success: false, error: 'Not signed in' };
+  const safeArtifactId = String(artifactId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeArtifactId) return { success: false, error: 'Invalid media id' };
+
+  const removed: string[] = [];
+  try {
+    const userDir = getUserCacheDir(activeSession.user.tenant_id, activeSession.user.user_id);
+    const targetDir = path.join(userDir, safeArtifactId);
+    if (fs.existsSync(targetDir)) {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      removed.push(targetDir);
+    }
+    // Owners/admins may have cached under another user folder in the tenant.
+    if (activeSession.user.role === 'owner' || activeSession.user.role === 'admin') {
+      const tenantDir = getTenantDir(activeSession.user.tenant_id);
+      if (fs.existsSync(tenantDir)) {
+        for (const uFolder of fs.readdirSync(tenantDir)) {
+          const candidate = path.join(tenantDir, uFolder, safeArtifactId);
+          if (fs.existsSync(candidate)) {
+            fs.rmSync(candidate, { recursive: true, force: true });
+            removed.push(candidate);
+          }
+        }
+      }
+    }
+    return { success: true, removed };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to delete local cache' };
+  }
+});
+
+ipcMain.handle('prefs:get', (event) => {
+  validateIpcSender(event);
+  const prefs = readPreferences();
+  const videoLibraryPath = getVideoLibraryPath();
+  return {
+    videoLibraryPath,
+    isDefaultLibraryPath: !(prefs.videoLibraryPath || '').trim(),
+    defaultVideoLibraryPath: getDefaultVideoLibraryPath(),
+    rememberPlaybackPosition: prefs.rememberPlaybackPosition !== false,
+  };
+});
+
+ipcMain.handle(
+  'prefs:set-remember-playback',
+  (event, enabled: boolean) => {
+    validateIpcSender(event);
+    const prefs = readPreferences();
+    prefs.rememberPlaybackPosition = Boolean(enabled);
+    if (!prefs.rememberPlaybackPosition) {
+      prefs.playbackPositions = {};
+    }
+    writePreferences(prefs);
+    return { success: true, rememberPlaybackPosition: prefs.rememberPlaybackPosition !== false };
+  }
+);
+
+ipcMain.handle(
+  'prefs:get-playback-position',
+  (event, { mediaKey }: { mediaKey: string }) => {
+    validateIpcSender(event);
+    const prefs = readPreferences();
+    if (prefs.rememberPlaybackPosition === false) {
+      return { enabled: false, positionSeconds: 0 };
+    }
+    const key = String(mediaKey || '').trim();
+    const positionSeconds = key && prefs.playbackPositions ? Number(prefs.playbackPositions[key] || 0) : 0;
+    return {
+      enabled: true,
+      positionSeconds: Number.isFinite(positionSeconds) && positionSeconds > 0 ? positionSeconds : 0,
+    };
+  }
+);
+
+ipcMain.handle(
+  'prefs:set-playback-position',
+  (event, { mediaKey, positionSeconds }: { mediaKey: string; positionSeconds: number }) => {
+    validateIpcSender(event);
+    const prefs = readPreferences();
+    if (prefs.rememberPlaybackPosition === false) {
+      return { success: true, skipped: true };
+    }
+    const key = String(mediaKey || '').trim();
+    if (!key) return { success: false, error: 'mediaKey required' };
+    const pos = Number(positionSeconds);
+    if (!Number.isFinite(pos) || pos < 0) return { success: false, error: 'invalid position' };
+    if (!prefs.playbackPositions) prefs.playbackPositions = {};
+    // Ignore near-start / near-end to avoid useless resumes.
+    if (pos < 3) {
+      delete prefs.playbackPositions[key];
+    } else {
+      prefs.playbackPositions[key] = Math.floor(pos);
+    }
+    writePreferences(prefs);
+    return { success: true, positionSeconds: prefs.playbackPositions[key] || 0 };
+  }
+);
+
+ipcMain.handle('window:set-fullscreen', (event, enabled: boolean) => {
+  validateIpcSender(event);
+  if (!mainWindow) return { success: false };
+  mainWindow.setFullScreen(Boolean(enabled));
+  return { success: true, isFullScreen: mainWindow.isFullScreen() };
+});
+
+ipcMain.handle('window:toggle-fullscreen', (event) => {
+  validateIpcSender(event);
+  if (!mainWindow) return { success: false };
+  const next = !mainWindow.isFullScreen();
+  mainWindow.setFullScreen(next);
+  return { success: true, isFullScreen: next };
+});
+
+ipcMain.handle('prefs:pick-video-library-path', async (event) => {
+  validateIpcSender(event);
+  const current = getVideoLibraryPath();
+  const folderDialogOpts: Electron.OpenDialogOptions = {
+    title: 'Choose video save folder',
+    defaultPath: current,
+    properties: ['openDirectory', 'createDirectory'],
+  };
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, folderDialogOpts)
+    : await dialog.showOpenDialog(folderDialogOpts);
+  if (result.canceled || !result.filePaths[0]) {
+    return { success: false, cancelled: true };
+  }
+  const selected = result.filePaths[0];
+  writePreferences({ ...readPreferences(), videoLibraryPath: selected });
+  if (!fs.existsSync(selected)) {
+    fs.mkdirSync(selected, { recursive: true });
+  }
+  return { success: true, videoLibraryPath: selected };
+});
+
+ipcMain.handle('prefs:set-video-library-path', (event, videoLibraryPath: string) => {
+  validateIpcSender(event);
+  const trimmed = (videoLibraryPath || '').trim();
+  if (!trimmed) {
+    const prefs = readPreferences();
+    delete prefs.videoLibraryPath;
+    writePreferences(prefs);
+    return { success: true, videoLibraryPath: getVideoLibraryPath(), isDefaultLibraryPath: true };
+  }
+  writePreferences({ ...readPreferences(), videoLibraryPath: trimmed });
+  if (!fs.existsSync(trimmed)) {
+    fs.mkdirSync(trimmed, { recursive: true });
+  }
+  return { success: true, videoLibraryPath: trimmed, isDefaultLibraryPath: false };
+});
+
+ipcMain.handle('prefs:reveal-video-library', (event) => {
+  validateIpcSender(event);
+  const libraryPath = getVideoLibraryPath();
+  shell.openPath(libraryPath);
+  return { success: true, videoLibraryPath: libraryPath };
+});
+
+ipcMain.handle('media:reveal-in-folder', (event, { artifactId }: { artifactId: string }) => {
+  validateIpcSender(event);
+  const cached = resolveCachedMedia(artifactId);
+  if (!cached) {
+    return { success: false, error: 'Cached media file not found. Download/cache the video first.' };
+  }
+  shell.showItemInFolder(cached.filePath);
+  return { success: true, filePath: cached.filePath };
+});
+
+ipcMain.handle(
+  'media:save-as',
+  async (event, { artifactId, defaultName }: { artifactId: string; defaultName?: string }) => {
+    validateIpcSender(event);
+    const cached = resolveCachedMedia(artifactId);
+    if (!cached) {
+      return { success: false, error: 'Cached media file not found. Download/cache the video first.' };
+    }
+    const suggested = sanitizeFilename(defaultName || cached.filename);
+    const saveOpts: Electron.SaveDialogOptions = {
+      title: 'Save video as',
+      defaultPath: path.join(getVideoLibraryPath(), suggested),
+      filters: [
+        { name: 'Video', extensions: ['mp4', 'mkv', 'webm', 'mov', 'm4a', 'mp3'] },
+        { name: 'All files', extensions: ['*'] },
+      ],
+    };
+    const result = mainWindow
+      ? await dialog.showSaveDialog(mainWindow, saveOpts)
+      : await dialog.showSaveDialog(saveOpts);
+    if (result.canceled || !result.filePath) {
+      return { success: false, cancelled: true };
+    }
+    fs.copyFileSync(cached.filePath, result.filePath);
+    return { success: true, filePath: result.filePath };
+  }
+);
+
+ipcMain.handle(
+  'media:rename',
+  (event, { artifactId, newName }: { artifactId: string; newName: string }) => {
+    validateIpcSender(event);
+    const cached = resolveCachedMedia(artifactId);
+    if (!cached) {
+      return { success: false, error: 'Cached media file not found. Download/cache the video first.' };
+    }
+    const raw = (newName || '').trim();
+    if (!raw) {
+      return { success: false, error: 'New name is required.' };
+    }
+    const ext = path.extname(cached.filename);
+    let nextName = sanitizeFilename(raw);
+    if (!path.extname(nextName) && ext) {
+      nextName = `${nextName}${ext}`;
+    }
+    const dest = path.join(cached.dir, nextName);
+    if (path.resolve(dest) === path.resolve(cached.filePath)) {
+      return { success: true, filename: cached.filename, mediaUrl: `mediaforge-media://playback/${cached.artifactId}` };
+    }
+    if (fs.existsSync(dest)) {
+      return { success: false, error: 'A file with that name already exists in cache.' };
+    }
+    fs.renameSync(cached.filePath, dest);
+
+    // Keep library copy in sync when present with the old name.
+    const libraryCopy = path.join(getVideoLibraryPath(), cached.filename);
+    if (fs.existsSync(libraryCopy) && fs.statSync(libraryCopy).isFile()) {
+      const libraryDest = uniquePath(getVideoLibraryPath(), nextName);
+      try {
+        fs.renameSync(libraryCopy, libraryDest);
+      } catch {
+        // Non-fatal: cache rename already succeeded.
+      }
+    }
+
+    return {
+      success: true,
+      filename: nextName,
+      mediaUrl: `mediaforge-media://playback/${cached.artifactId}`,
+    };
+  }
+);
+
+ipcMain.handle(
+  'media:arrange-in-folder',
+  async (event, { artifactId }: { artifactId: string }) => {
+    validateIpcSender(event);
+    const cached = resolveCachedMedia(artifactId);
+    if (!cached) {
+      return { success: false, error: 'Cached media file not found. Download/cache the video first.' };
+    }
+    const libraryRoot = getVideoLibraryPath();
+    const arrangeOpts: Electron.OpenDialogOptions = {
+      title: 'Arrange video into folder',
+      defaultPath: libraryRoot,
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, arrangeOpts)
+      : await dialog.showOpenDialog(arrangeOpts);
+    if (result.canceled || !result.filePaths[0]) {
+      return { success: false, cancelled: true };
+    }
+    const destDir = result.filePaths[0];
+    if (!fs.existsSync(destDir)) {
+      fs.mkdirSync(destDir, { recursive: true });
+    }
+    const dest = uniquePath(destDir, cached.filename);
+    fs.copyFileSync(cached.filePath, dest);
+    shell.showItemInFolder(dest);
+    return { success: true, filePath: dest, folderPath: destDir };
+  }
+);
 
 ipcMain.handle(
   'media:download',
@@ -791,10 +1230,18 @@ ipcMain.handle(
             }
             fs.renameSync(partPath, finalPath);
 
+            let libraryPath: string | undefined;
+            try {
+              libraryPath = copyToVideoLibrary(finalPath, safeFilename);
+            } catch (copyErr) {
+              console.warn('[media] Failed to copy into video library folder:', copyErr);
+            }
+
             resolve({
               success: true,
               mediaUrl: `mediaforge-media://playback/${safeArtifactId}`,
               filename: safeFilename,
+              libraryPath,
             });
           });
         });

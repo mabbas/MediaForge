@@ -512,8 +512,20 @@ async def resolve_source_media_reference(
     if user is None:
         if norm_ref.startswith(tenant_root_norm):
             raw_ref = norm_ref[len(tenant_root_norm):]
+            norm_ref = raw_ref
         elif norm_ref.startswith(f"/app/downloads/{tenant_id}/"):
             raw_ref = norm_ref[len(f"/app/downloads/{tenant_id}/"):]
+            norm_ref = raw_ref
+
+    # Legacy fabricated paths: downloads/download_<uuid>.mp4 → job:<uuid>
+    fake_download = re.match(
+        r"^(?:downloads/)?download_([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.[a-z0-9]+$",
+        norm_ref,
+        re.IGNORECASE,
+    )
+    if fake_download:
+        raw_ref = f"job:{fake_download.group(1)}"
+        norm_ref = raw_ref
 
     clean_id = raw_ref
     if raw_ref.startswith("job:"):
@@ -528,24 +540,114 @@ async def resolve_source_media_reference(
     escaped_base = escape_sql_like(basename)
 
     # Helper to resolve job file path to tenant-relative string
+    def _to_tenant_relative(abs_or_rel: str) -> str | None:
+        norm_fp = str(abs_or_rel).replace("\\", "/")
+        if norm_fp.startswith(tenant_root_norm):
+            return norm_fp[len(tenant_root_norm):]
+        if norm_fp.startswith(f"/app/downloads/{tenant_id}/"):
+            return norm_fp[len(f"/app/downloads/{tenant_id}/"):]
+        fp_path = Path(abs_or_rel)
+        if (tenant_root / fp_path).is_file():
+            return str(fp_path).replace("\\", "/")
+        if fp_path.name and (tenant_root / "downloads" / fp_path.name).is_file():
+            return f"downloads/{fp_path.name}"
+        return None
+
+    async def _load_claimed_download_names(exclude_job_id: str | None = None) -> set[str]:
+        """Basenames already referenced by other jobs that have a file_path."""
+        claimed: set[str] = set()
+        stmt_claimed = select(DownloadJobDB.file_path).where(
+            DownloadJobDB.tenant_id == tenant_id,
+            DownloadJobDB.file_path.is_not(None),
+        )
+        if exclude_job_id:
+            stmt_claimed = stmt_claimed.where(DownloadJobDB.id != exclude_job_id)
+        rows = await safe_scalars_all(await db.execute(stmt_claimed))
+        for fp in rows:
+            if not fp:
+                continue
+            name = str(fp).replace("\\", "/").rstrip("/").split("/")[-1]
+            if name:
+                claimed.add(name.lower())
+        return claimed
+
+    def _orphan_download_relative(claimed: set[str]) -> str | None:
+        """If exactly one on-disk download file is unclaimed by other jobs, return it."""
+        downloads_dir = tenant_root / "downloads"
+        if not downloads_dir.is_dir():
+            return None
+        orphans: list[Path] = []
+        for f in downloads_dir.iterdir():
+            if not f.is_file():
+                continue
+            if f.suffix.lower() not in {".mp4", ".mkv", ".webm", ".m4a", ".mp3"}:
+                continue
+            if f.name.lower() in claimed:
+                continue
+            orphans.append(f)
+        if len(orphans) == 1:
+            return f"downloads/{orphans[0].name}"
+        return None
+
+    # Populated lazily before orphan binding inside job ID resolution.
+    _orphan_claimed_cache: set[str] | None = None
+
     def _canonicalize_job_path(job: DownloadJobDB) -> str:
         if job.file_path:
-            norm_fp = str(job.file_path).replace("\\", "/")
-            if norm_fp.startswith(tenant_root_norm):
-                return norm_fp[len(tenant_root_norm):]
-            if norm_fp.startswith(f"/app/downloads/{tenant_id}/"):
-                return norm_fp[len(f"/app/downloads/{tenant_id}/"):]
-            fp_path = Path(job.file_path)
-            if (tenant_root / fp_path).is_file():
-                return str(fp_path).replace("\\", "/")
-            if (tenant_root / "downloads" / fp_path.name).is_file():
-                return f"downloads/{fp_path.name}"
-            return norm_fp
+            rel = _to_tenant_relative(job.file_path)
+            if rel and (tenant_root / rel).is_file():
+                return rel
+            if rel:
+                # Stale DB path — fall through to rediscovery
+                pass
+            elif job.file_path:
+                abs_try = Path(str(job.file_path))
+                if abs_try.is_file():
+                    return str(job.file_path).replace("\\", "/")
+
+        # Live engine may have the completed path before DB sync catches up.
+        try:
+            from api.dependencies import get_app
+            engine_job = get_app().get_job(job.id, tenant_id=tenant_id)
+            engine_path = getattr(getattr(engine_job, "result", None), "file_path", None)
+            if engine_path:
+                rel = _to_tenant_relative(engine_path)
+                if rel and (tenant_root / rel).is_file():
+                    return rel
+            engine_title = getattr(engine_job, "title", None) or getattr(
+                getattr(engine_job, "result", None), "title", None
+            )
+            if engine_title:
+                for ext in (".mp4", ".mkv", ".webm"):
+                    candidate = tenant_root / "downloads" / f"{engine_title}{ext}"
+                    if candidate.is_file():
+                        return f"downloads/{engine_title}{ext}"
+        except Exception:
+            pass
+
         if job.title:
             for ext in (".mp4", ".mkv", ".webm"):
                 candidate = tenant_root / "downloads" / f"{job.title}{ext}"
                 if candidate.is_file():
                     return f"downloads/{job.title}{ext}"
+            # Fuzzy match: yt-dlp may replace ASCII '|' with fullwidth '｜'
+            downloads_dir = tenant_root / "downloads"
+            if downloads_dir.is_dir():
+                needle = "".join(ch.lower() for ch in job.title if ch.isalnum())
+                for f in downloads_dir.iterdir():
+                    if not f.is_file():
+                        continue
+                    hay = "".join(ch.lower() for ch in f.stem if ch.isalnum())
+                    if needle and (needle in hay or hay in needle):
+                        return f"downloads/{f.name}"
+
+        # Incomplete DB row (e.g. stuck "downloading") but file landed on disk.
+        if _orphan_claimed_cache is not None:
+            orphan = _orphan_download_relative(_orphan_claimed_cache)
+            if orphan:
+                return orphan
+
+        if job.title:
             return f"downloads/{job.title}.mp4"
         return norm_ref
 
@@ -562,6 +664,7 @@ async def resolve_source_media_reference(
             )
             if not is_owner:
                 raise HTTPException(status_code=404, detail="Source media artifact not found in tenant storage")
+        _orphan_claimed_cache = await _load_claimed_download_names(exclude_job_id=job_by_id.id)
         return _canonicalize_job_path(job_by_id)
 
     # 2. Direct ID lookup in MediaArtifactDB
@@ -636,6 +739,9 @@ async def resolve_source_media_reference(
 
     if total_matches == 1:
         if authorized_jobs:
+            _orphan_claimed_cache = await _load_claimed_download_names(
+                exclude_job_id=authorized_jobs[0].id
+            )
             return _canonicalize_job_path(authorized_jobs[0])
         return authorized_arts[0].storage_path
 
@@ -657,5 +763,19 @@ async def resolve_source_media_reference(
                     return str(resolved.relative_to(tenant_root)).replace("\\", "/")
             except Exception:
                 pass
+
+        # Fuzzy basename match (handles curly quotes / fullwidth punctuation from yt-dlp)
+        needle = "".join(ch.lower() for ch in name_no_ext if ch.isalnum())
+        if needle:
+            for sub in ("downloads", "clips", "merged"):
+                sub_dir = tenant_root / sub
+                if not sub_dir.is_dir():
+                    continue
+                for f in sub_dir.iterdir():
+                    if not f.is_file():
+                        continue
+                    hay = "".join(ch.lower() for ch in f.stem if ch.isalnum())
+                    if hay and (needle == hay or needle in hay or hay in needle):
+                        return f"{sub}/{f.name}"
 
     return raw_ref

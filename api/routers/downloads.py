@@ -16,11 +16,14 @@ from api.dependencies import CurrentUser, get_app, get_current_user, require_sco
 from api.schemas.common import ErrorResponse
 from api.schemas.downloads import DownloadJobResponse, DownloadSubmitResponse
 from api.security.url_policy import validate_url
+from api.database.models import DownloadJobDB
 from api.services.download_service import (
+    db_job_to_response,
     get_job_from_db,
     job_to_response,
     persist_job,
 )
+from sqlalchemy import select
 from src.grabitdown import GrabItDown
 
 
@@ -35,7 +38,7 @@ class SubmitDownloadRequest(BaseModel):
     quality: str = "1080p"
     priority: str = "normal"
     start: bool = False  # If False, job is added to queue but not started (deferred)
-    idempotency_key: Optional[str] = None
+    idempotency_key: str | None = None
 
 
 class BatchDownloadRequest(BaseModel):
@@ -104,7 +107,7 @@ async def submit_download(
         tier=user.tier,
         start=body.start,
     )
-    res_obj.resource_id = job.id
+    res_obj.resource_id = job.job_id
     await persist_job(session, job, user_id=user.user_id, tenant_id=user.tenant_id)
     await session.commit()
     job_resp = job_to_response(job)
@@ -162,7 +165,7 @@ async def submit_batch(
     )
     for i, job in enumerate(jobs):
         if i < len(reservations):
-            reservations[i].resource_id = job.id
+            reservations[i].resource_id = job.job_id
         await persist_job(session, job, user_id=user.user_id, tenant_id=user.tenant_id)
     await session.commit()
     return {
@@ -321,15 +324,29 @@ async def move_download_down(
 )
 async def list_downloads(
     app: GrabItDown = Depends(get_app),
+    session: AsyncSession = Depends(get_session),
     user: CurrentUser = Depends(require_scope("downloads:read")),
 ):
-    """List jobs from engine strictly filtered by tenant and optional member scope."""
+    """List jobs from engine, merged with persisted DB rows (survives API restart)."""
     scoped_user_id = user.user_id if user.role == "member" else None
-    jobs = app.get_all_jobs(tenant_id=user.tenant_id, user_id=scoped_user_id)
+    engine_jobs = app.get_all_jobs(tenant_id=user.tenant_id, user_id=scoped_user_id)
+    engine_ids = {j.job_id for j in engine_jobs}
+    responses = [job_to_response(j) for j in engine_jobs]
+
+    stmt = select(DownloadJobDB).where(DownloadJobDB.tenant_id == user.tenant_id)
+    if scoped_user_id:
+        stmt = stmt.where(DownloadJobDB.user_id == scoped_user_id)
+    stmt = stmt.order_by(DownloadJobDB.created_at.desc())
+    db_rows = (await session.execute(stmt)).scalars().all()
+    for row in db_rows:
+        if row.id in engine_ids:
+            continue
+        responses.append(db_job_to_response(row))
+
     return {
         "success": True,
-        "jobs": [job_to_response(j) for j in jobs],
-        "total": len(jobs),
+        "jobs": responses,
+        "total": len(responses),
     }
 
 
@@ -420,6 +437,61 @@ async def resume_download(
         message="Download resumed",
         job=DownloadJobResponse(**job_resp),
     )
+
+
+@router.delete(
+    "/{job_id}",
+    summary="Permanently delete a download",
+    description="Delete the download job record and permanently remove its media file from tenant storage.",
+    responses={
+        200: {"description": "Download deleted"},
+        404: {"model": ErrorResponse},
+    },
+)
+async def delete_download(
+    job_id: str,
+    session: AsyncSession = Depends(get_session),
+    app: GrabItDown = Depends(get_app),
+    user: CurrentUser = Depends(require_scope("downloads:write")),
+):
+    """Permanently delete a download job and its on-disk media file."""
+    scoped_user_id = user.user_id if user.role == "member" else None
+
+    db_job = await get_job_from_db(session, job_id, tenant_id=user.tenant_id, user_id=scoped_user_id)
+    engine_job = app.get_job(job_id, tenant_id=user.tenant_id, user_id=scoped_user_id)
+
+    if not db_job and not engine_job:
+        raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+
+    file_path = None
+    if engine_job and engine_job.result and engine_job.result.file_path:
+        file_path = engine_job.result.file_path
+    elif db_job and db_job.file_path:
+        file_path = db_job.file_path
+
+    if file_path:
+        from api.security.media_storage import get_tenant_storage_root
+
+        tenant_root = get_tenant_storage_root(user.tenant_id).resolve()
+        try:
+            resolved = Path(file_path).resolve()
+            if resolved.is_file() and resolved.is_relative_to(tenant_root):
+                resolved.unlink(missing_ok=True)
+            else:
+                # Relative tenant path fallback
+                candidate = (tenant_root / str(file_path).replace("\\", "/").lstrip("/")).resolve()
+                if candidate.is_file() and candidate.is_relative_to(tenant_root):
+                    candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    if db_job:
+        await session.delete(db_job)
+        await session.commit()
+
+    app.remove_job(job_id, tenant_id=user.tenant_id, user_id=scoped_user_id)
+
+    return {"success": True, "detail": "Download permanently deleted"}
 
 
 @router.get(

@@ -160,51 +160,48 @@ export const MergeWorkflowView: React.FC<MergeWorkflowViewProps> = ({
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      {/* Header */}
-      <div>
-        <h2 className="text-xl font-bold text-white flex items-center space-x-2">
-          <Layers className="w-5 h-5 text-purple-400" />
-          <span>Merge Video Clips</span>
+    <div className="max-w-4xl mx-auto space-y-5">
+      <div className="mf-panel-pad">
+        <h2 className="font-display text-lg font-bold text-ink-900 flex items-center gap-2">
+          <Layers className="w-5 h-5 text-brand-600" />
+          Merge video clips
         </h2>
-        <p className="text-xs text-slate-400 mt-1">
+        <p className="text-sm text-ink-500 mt-1">
           Combine multiple extracted video clips into a single contiguous sequence with reordering and mode controls.
         </p>
       </div>
 
-      {/* Success Notification */}
       {submitResult && (
-        <div className="p-5 rounded-xl bg-purple-500/10 border border-purple-500/30 text-purple-300 space-y-3">
-          <div className="flex items-center space-x-3">
-            <CheckCircle2 className="w-6 h-6 text-purple-400 shrink-0" />
+        <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-100 text-emerald-800 space-y-3">
+          <div className="flex items-center gap-3">
+            <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
             <div>
-              <div className="font-semibold text-sm">Merge Job Enqueued (HTTP 202)</div>
-              <div className="text-xs text-purple-400/80 font-mono mt-0.5">
+              <div className="font-semibold text-sm">Merge job enqueued (HTTP 202)</div>
+              <div className="text-xs text-emerald-700 font-mono mt-0.5">
                 Job ID: {submitResult.job_id} • Status: {submitResult.status}
               </div>
             </div>
           </div>
-          <div className="flex items-center space-x-3 pt-2 border-t border-purple-500/20">
+          <div className="flex items-center gap-3 pt-2 border-t border-emerald-200">
             <button
               onClick={() => {
                 onViewJob(submitResult.job_id);
                 onNavigate('jobs');
               }}
-              className="px-3.5 py-1.5 bg-purple-500 hover:bg-purple-600 text-slate-950 font-semibold rounded-lg text-xs flex items-center space-x-1.5 transition-colors"
+              className="mf-btn-primary"
             >
-              <span>Track Merge in Background Jobs</span>
+              <span>Track merge in background jobs</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
-            <button onClick={() => setSubmitResult(null)} className="px-3 py-1.5 text-xs text-slate-400 hover:text-white">
+            <button onClick={() => setSubmitResult(null)} className="mf-btn-ghost text-xs">
               Dismiss
             </button>
           </div>
         </div>
       )}
 
-      {/* Error Alert */}
       {errorMessage && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start space-x-3 text-rose-400 text-xs">
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-100 flex items-start gap-3 text-rose-700 text-sm">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <div>
             <span className="font-semibold">Validation error: </span>
@@ -213,21 +210,18 @@ export const MergeWorkflowView: React.FC<MergeWorkflowViewProps> = ({
         </div>
       )}
 
-      {/* Add Clips Selector Bar */}
-      <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-5 space-y-4">
+      <div className="mf-panel-pad space-y-4">
         <div className="flex items-center justify-between">
-          <h3 className="text-xs font-semibold text-slate-200 uppercase tracking-wider">Select Clips to Sequence</h3>
-          <span className="text-xs text-slate-400">
-            {availableClips.length} Available Library Clips
-          </span>
+          <h3 className="text-xs font-bold uppercase tracking-[0.08em] text-ink-600">Select clips to sequence</h3>
+          <span className="text-xs text-ink-500">{availableClips.length} available library clips</span>
         </div>
 
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center gap-3">
           <select
             value={selectedToAdd}
             onChange={(e) => setSelectedToAdd(e.target.value)}
             disabled={isLoadingMedia || availableClips.length === 0}
-            className="flex-1 px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-purple-500"
+            className="mf-select flex-1 text-sm"
           >
             <option value="">-- Choose a clip from your library --</option>
             {availableClips.map((clip) => (
@@ -237,31 +231,25 @@ export const MergeWorkflowView: React.FC<MergeWorkflowViewProps> = ({
             ))}
           </select>
 
-          <button
-            type="button"
-            onClick={handleAddClip}
-            disabled={!selectedToAdd}
-            className="px-4 py-2 bg-purple-500 hover:bg-purple-600 disabled:opacity-50 text-slate-950 font-semibold rounded-lg text-xs flex items-center space-x-1.5 transition-colors shrink-0"
-          >
+          <button type="button" onClick={handleAddClip} disabled={!selectedToAdd} className="mf-btn-primary shrink-0">
             <Plus className="w-3.5 h-3.5" />
-            <span>Add to Merge</span>
+            Add to merge
           </button>
         </div>
       </div>
 
-      {/* Ordered Clips Table */}
-      <div className="bg-slate-950/60 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
-        <div className="px-5 py-3 border-b border-slate-800 bg-slate-900/60 flex items-center justify-between">
-          <div className="flex items-center space-x-3">
-            <h3 className="text-xs font-semibold text-slate-200 uppercase tracking-wider">Merge Sequence</h3>
-            <span className="text-xs text-purple-400 font-medium">({selectedClips.length} Clips Selected)</span>
+      <div className="mf-panel overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-ink-100 bg-ink-50/70 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <h3 className="text-xs font-bold uppercase tracking-[0.08em] text-ink-600">Merge sequence</h3>
+            <span className="text-xs text-brand-700 font-medium">({selectedClips.length} clips selected)</span>
           </div>
 
-          <div className="flex items-center space-x-2 text-xs text-slate-400">
-            <Clock className="w-3.5 h-3.5 text-slate-400" />
+          <div className="flex items-center gap-2 text-xs text-ink-500">
+            <Clock className="w-3.5 h-3.5" />
             <span>
-              Estimated Duration:{' '}
-              <span className="font-semibold text-white">
+              Estimated duration:{' '}
+              <span className="font-semibold text-ink-800">
                 {Math.floor(totalDuration / 60)}:{(Math.floor(totalDuration % 60)).toString().padStart(2, '0')}
               </span>
             </span>
@@ -269,37 +257,37 @@ export const MergeWorkflowView: React.FC<MergeWorkflowViewProps> = ({
         </div>
 
         {selectedClips.length === 0 ? (
-          <div className="text-center py-12 text-slate-500 text-xs">
-            No clips added yet. Select at least 2 clips from the dropdown above or from the Media Library.
+          <div className="text-center py-12 text-ink-400 text-sm">
+            No clips added yet. Select at least 2 clips from the dropdown above or from the media library.
           </div>
         ) : (
-          <div className="divide-y divide-slate-800/60">
+          <div className="divide-y divide-ink-100">
             {selectedClips.map((clip, index) => (
               <div
                 key={`${clip.id}-${index}`}
-                className="px-4 py-3 flex items-center justify-between hover:bg-slate-800/20 transition-colors"
+                className="px-4 py-3 flex items-center justify-between hover:bg-ink-50/80 transition-colors"
               >
-                <div className="flex items-center space-x-3 max-w-md">
-                  <div className="w-6 h-6 rounded bg-purple-500/20 text-purple-400 flex items-center justify-center font-bold text-xs shrink-0">
+                <div className="flex items-center gap-3 max-w-md">
+                  <div className="w-6 h-6 rounded-md bg-brand-50 text-brand-700 border border-brand-200 flex items-center justify-center font-bold text-xs shrink-0">
                     {index + 1}
                   </div>
                   <div className="truncate">
-                    <div className="font-medium text-slate-200 text-xs truncate">{clip.filename}</div>
-                    <div className="text-[10px] text-slate-500 font-mono">ID: {clip.id}</div>
+                    <div className="font-semibold text-ink-900 text-sm truncate">{clip.filename}</div>
+                    <div className="text-[11px] text-ink-400 font-mono">ID: {clip.id}</div>
                   </div>
                 </div>
 
-                <div className="flex items-center space-x-4">
-                  <span className="text-xs text-slate-300 font-mono">
+                <div className="flex items-center gap-4">
+                  <span className="text-xs text-ink-600 font-mono">
                     {Math.floor(clip.duration / 60)}:{(Math.floor(clip.duration % 60)).toString().padStart(2, '0')}
                   </span>
 
-                  <div className="flex items-center space-x-1">
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => handleMoveUp(index)}
                       disabled={index === 0}
-                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-300"
+                      className="p-1.5 rounded-lg bg-ink-50 hover:bg-ink-100 disabled:opacity-30 text-ink-500 border border-ink-200"
                       title="Move Up"
                     >
                       <ArrowUp className="w-3.5 h-3.5" />
@@ -308,7 +296,7 @@ export const MergeWorkflowView: React.FC<MergeWorkflowViewProps> = ({
                       type="button"
                       onClick={() => handleMoveDown(index)}
                       disabled={index === selectedClips.length - 1}
-                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-300"
+                      className="p-1.5 rounded-lg bg-ink-50 hover:bg-ink-100 disabled:opacity-30 text-ink-500 border border-ink-200"
                       title="Move Down"
                     >
                       <ArrowDown className="w-3.5 h-3.5" />
@@ -316,7 +304,7 @@ export const MergeWorkflowView: React.FC<MergeWorkflowViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleRemove(index)}
-                      className="p-1 rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-400"
+                      className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200"
                       title="Remove Clip"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -329,17 +317,14 @@ export const MergeWorkflowView: React.FC<MergeWorkflowViewProps> = ({
         )}
       </div>
 
-      {/* Merge Settings & Submission Form */}
-      <form onSubmit={handleSubmitMerge} className="bg-slate-950/60 border border-slate-800 rounded-xl p-6 space-y-5">
+      <form onSubmit={handleSubmitMerge} className="mf-panel-pad space-y-5">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Output Container
-            </label>
+            <label className="mf-label">Output container</label>
             <select
               value={outputFormat}
               onChange={(e) => setOutputFormat(e.target.value as any)}
-              className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-purple-500"
+              className="mf-select text-sm"
             >
               <option value="mp4">MP4 (H.264 / AAC)</option>
               <option value="mkv">MKV (Matroska)</option>
@@ -348,13 +333,11 @@ export const MergeWorkflowView: React.FC<MergeWorkflowViewProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Merge Mode
-            </label>
+            <label className="mf-label">Merge mode</label>
             <select
               value={mode}
               onChange={(e) => setMode(e.target.value as any)}
-              className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-purple-500"
+              className="mf-select text-sm"
             >
               <option value="auto">Auto (Smart Detect)</option>
               <option value="concat">Concat Protocol (Fast, Same Codecs)</option>
@@ -363,15 +346,13 @@ export const MergeWorkflowView: React.FC<MergeWorkflowViewProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Target Resolution (Optional)
-            </label>
+            <label className="mf-label">Target resolution (optional)</label>
             <input
               type="text"
               value={resolution}
               onChange={(e) => setResolution(e.target.value)}
               placeholder="e.g. 1920x1080"
-              className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white font-mono focus:outline-none focus:border-purple-500"
+              className="mf-input font-mono text-[13px]"
             />
           </div>
         </div>
@@ -379,17 +360,17 @@ export const MergeWorkflowView: React.FC<MergeWorkflowViewProps> = ({
         <button
           type="submit"
           disabled={isSubmitting || selectedClips.length < 2}
-          className="w-full py-2.5 px-4 bg-purple-500 hover:bg-purple-600 disabled:opacity-50 text-slate-950 font-semibold rounded-lg text-xs flex items-center justify-center space-x-2 transition-all shadow-md shadow-purple-500/20 active:scale-[0.99]"
+          className="mf-btn-primary w-full justify-center"
         >
           {isSubmitting ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Submitting Merge Job to Background Worker...</span>
+              <span>Submitting merge job to background worker…</span>
             </>
           ) : (
             <>
               <Layers className="w-4 h-4" />
-              <span>Submit Asynchronous Merge Job</span>
+              <span>Submit asynchronous merge job</span>
             </>
           )}
         </button>

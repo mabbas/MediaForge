@@ -1,9 +1,11 @@
 name: mediaforge
 
 services:
+  # Service DNS names (postgres, redis, ...) stay stable for in-network clients.
+  # Host container names are project-scoped (mediaforge-postgres-1, ...).
+  # Do not set fixed global container_name values — they collide with other stacks.
   postgres:
     image: postgres:16-alpine
-    container_name: postgres
     restart: unless-stopped
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
@@ -14,6 +16,8 @@ services:
       GID_DB_USER: ${GID_DB_USER:-gid_user}
       GID_DB_PASSWORD: ${GID_DB_PASSWORD:?Application database password required}
       GID_DB_SCHEMA: ${GID_DB_SCHEMA:-gid}
+      GID_APP_USER: ${GID_APP_USER:-gid_app}
+      GID_APP_PASSWORD: ${GID_APP_PASSWORD:?Application runtime password required}
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - mediaforge_pgdata:/var/lib/postgresql/data
@@ -33,7 +37,6 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: redis
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     ports:
@@ -55,7 +58,6 @@ services:
 
   mailpit:
     image: axllent/mailpit:v1.24
-    container_name: mailpit
     restart: unless-stopped
     ports:
       - "127.0.0.1:${MAILPIT_SMTP_PORT:-51025}:1025"
@@ -81,7 +83,6 @@ services:
 
   pgadmin:
     image: dpage/pgadmin4:8.14
-    container_name: pgadmin
     restart: unless-stopped
     ports:
       - "127.0.0.1:${PGADMIN_PORT:-58080}:80"
@@ -115,20 +116,21 @@ services:
       context: ..
       dockerfile: deploy/api/Dockerfile
     image: mediaforge-api:dev
-    container_name: mediaforge-api
     restart: unless-stopped
     ports:
       - "127.0.0.1:${API_PORT:-58000}:8000"
     environment:
-      GID_API_DATABASE_URL: ${GID_APP_DOCKER_DATABASE_URL:-postgresql+asyncpg://${GID_APP_USER:-gid_app}:${GID_APP_PASSWORD}@postgres:5432/grabitdown}
+      GID_API_DATABASE_URL: ${GID_APP_DOCKER_DATABASE_URL:?GID_APP_DOCKER_DATABASE_URL is required}
       GID_API_HOST: "0.0.0.0"
       GID_API_PORT: 8000
-      GID_JWT_SECRET_KEY: ${GID_JWT_SECRET_KEY:-}
+      GID_JWT_SECRET_KEY: ${GID_JWT_SECRET_KEY:?GID_JWT_SECRET_KEY is required}
       GID_DOWNLOAD__OUTPUT_DIRECTORY: "/app/downloads"
+      MEDIAFORGE_MAX_INPUT_SIZE_MB: ${MEDIAFORGE_MAX_INPUT_SIZE_MB:-8192}
       REDIS_HOST: "redis"
       REDIS_PORT: 6379
       SMTP_HOST: "mailpit"
       SMTP_PORT: 1025
+      GID_API_CORS_ORIGINS: ${GID_API_CORS_ORIGINS:-http://localhost:3002,http://127.0.0.1:3002,http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000}
     volumes:
       - mediaforge_api_data:/app/data
       - mediaforge_api_downloads:/app/downloads
@@ -153,16 +155,17 @@ services:
   worker:
     profiles: ["workers"]
     image: mediaforge-api:dev
-    container_name: mediaforge-worker
     restart: unless-stopped
     command: ["python", "-m", "api.workers.media_worker"]
     environment:
-      GID_API_DATABASE_URL: ${GID_APP_DOCKER_DATABASE_URL:-postgresql+asyncpg://${GID_APP_USER:-gid_app}:${GID_APP_PASSWORD}@postgres:5432/grabitdown}
+      GID_API_DATABASE_URL: ${GID_APP_DOCKER_DATABASE_URL:?GID_APP_DOCKER_DATABASE_URL is required}
       GID_DOWNLOAD__OUTPUT_DIRECTORY: "/app/downloads"
+      MEDIAFORGE_MAX_INPUT_SIZE_MB: ${MEDIAFORGE_MAX_INPUT_SIZE_MB:-8192}
       REDIS_HOST: "redis"
       REDIS_PORT: 6379
       SMTP_HOST: "mailpit"
       SMTP_PORT: 1025
+      GID_JWT_SECRET_KEY: ${GID_JWT_SECRET_KEY:?GID_JWT_SECRET_KEY is required}
     volumes:
       - mediaforge_api_data:/app/data
       - mediaforge_api_downloads:/app/downloads
@@ -176,7 +179,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
-      start_period: 5s
+      start_period: 15s
     deploy:
       resources:
         limits:
@@ -187,18 +190,27 @@ services:
 networks:
   mediaforge_net:
     name: mediaforge_net
-    driver: bridge
+    # Pre-existing local network from earlier MediaForge Compose projects.
+    external: true
 
 volumes:
+  # Named volumes are external so Compose reuses the existing MediaForge data
+  # directories (originally labeled mediaforge-dev) instead of creating empty replacements.
   mediaforge_pgdata:
     name: mediaforge_pgdata
+    external: true
   mediaforge_redis_data:
     name: mediaforge_redis_data
+    external: true
   mediaforge_mailpit_data:
     name: mediaforge_mailpit_data
+    external: true
   mediaforge_pgadmin_data:
     name: mediaforge_pgadmin_data
+    external: true
   mediaforge_api_data:
     name: mediaforge_api_data
+    external: true
   mediaforge_api_downloads:
     name: mediaforge_api_downloads
+    external: true

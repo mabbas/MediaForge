@@ -11,71 +11,64 @@
     .\Provision-Roles.ps1
 #>
 [CmdletBinding()]
-param(
-    [string]$ComposeFile = "deploy/docker-compose.yml",
-    [string]$EnvFile = "deploy/.env"
-)
+param()
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+. "$PSScriptRoot\DevCommon.ps1"
+$paths = Get-MediaForgePaths
+Import-MediaForgeEnv -EnvPath $paths.EnvPath -RequireExists | Out-Null
 
 Write-Host "=== MediaForge Role Provisioning Utility ===" -ForegroundColor Cyan
 
-# Resolve paths
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$DeployDir = Split-Path -Parent $ScriptDir
-$RepoRoot = Split-Path -Parent $DeployDir
+$DbName = Get-EnvMapValue (@{}) "POSTGRES_DB" "grabitdown"
+if ($env:POSTGRES_DB) { $DbName = $env:POSTGRES_DB }
 
-if (-not (Test-Path $EnvFile)) {
-    $EnvFile = Join-Path $DeployDir ".env"
-}
-if (-not (Test-Path $EnvFile)) {
-    Write-Error "Environment file not found at: $EnvFile"
-}
+$SuperUser = if ($env:POSTGRES_USER) { $env:POSTGRES_USER } else { "postgres" }
+$MigratorUser = if ($env:GID_DB_USER) { $env:GID_DB_USER } else { "gid_user" }
+$AppUser = if ($env:GID_APP_USER) { $env:GID_APP_USER } else { "gid_app" }
+$AppPass = $env:GID_APP_PASSWORD
+$MigratorPass = $env:GID_DB_PASSWORD
+$Schema = if ($env:GID_DB_SCHEMA) { $env:GID_DB_SCHEMA } else { "gid" }
 
-# Load credentials from deploy/.env
-Get-Content $EnvFile | ForEach-Object {
-    $line = $_.Trim()
-    if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
-        $parts = $line.Split("=", 2)
-        [System.Environment]::SetEnvironmentVariable($parts[0].Trim(), $parts[1].Trim(), "Process")
-    }
+if ([string]::IsNullOrWhiteSpace($AppPass)) {
+    throw "GID_APP_PASSWORD is not set in $($paths.EnvPath)"
+}
+if ([string]::IsNullOrWhiteSpace($MigratorPass)) {
+    throw "GID_DB_PASSWORD is not set in $($paths.EnvPath)"
 }
 
-$DbName = [System.Environment]::GetEnvironmentVariable("POSTGRES_DB")
-if (-not $DbName) { $DbName = "grabitdown" }
-
-$SuperUser = [System.Environment]::GetEnvironmentVariable("POSTGRES_USER")
-if (-not $SuperUser) { $SuperUser = "postgres" }
-
-$MigratorUser = [System.Environment]::GetEnvironmentVariable("GID_DB_USER")
-if (-not $MigratorUser) { $MigratorUser = "gid_user" }
-
-$AppUser = [System.Environment]::GetEnvironmentVariable("GID_APP_USER")
-if (-not $AppUser) { $AppUser = "gid_app" }
-
-$AppPass = [System.Environment]::GetEnvironmentVariable("GID_APP_PASSWORD")
-if (-not $AppPass) {
-    Write-Error "GID_APP_PASSWORD is not set in $EnvFile"
-}
-
-$Schema = [System.Environment]::GetEnvironmentVariable("GID_DB_SCHEMA")
-if (-not $Schema) { $Schema = "gid" }
-
-Write-Host "Target Database:   $DbName"
-Write-Host "Migration Role:    $MigratorUser (DDL / Owner)"
-Write-Host "Runtime Role:      $AppUser (DML Only)"
+Write-Host "Target Database:    $DbName"
+Write-Host "Migration Role:     $MigratorUser (DDL / Owner)"
+Write-Host "Runtime Role:       $AppUser (DML Only)"
 Write-Host "Application Schema: $Schema"
+
+# Escape single quotes for SQL literal
+$AppPassSql = $AppPass.Replace("'", "''")
+$MigPassSql = $MigratorPass.Replace("'", "''")
 
 $Sql = @"
 DO `$do`$
 BEGIN
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '$AppUser') THEN
-        CREATE ROLE "$AppUser" WITH LOGIN PASSWORD '$AppPass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '$MigratorUser') THEN
+        CREATE ROLE "$MigratorUser" WITH LOGIN PASSWORD '$MigPassSql' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
     ELSE
-        ALTER ROLE "$AppUser" WITH PASSWORD '$AppPass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+        ALTER ROLE "$MigratorUser" WITH PASSWORD '$MigPassSql' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+    END IF;
+
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '$AppUser') THEN
+        CREATE ROLE "$AppUser" WITH LOGIN PASSWORD '$AppPassSql' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+    ELSE
+        ALTER ROLE "$AppUser" WITH PASSWORD '$AppPassSql' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
     END IF;
 END
 `$do`$;
+
+GRANT CONNECT, TEMPORARY ON DATABASE "$DbName" TO "$MigratorUser";
+CREATE SCHEMA IF NOT EXISTS "$Schema" AUTHORIZATION "$MigratorUser";
+GRANT USAGE, CREATE ON SCHEMA "$Schema" TO "$MigratorUser";
+ALTER ROLE "$MigratorUser" SET search_path TO "$Schema", public;
 
 REVOKE ALL ON DATABASE "$DbName" FROM "$AppUser";
 GRANT CONNECT, TEMPORARY ON DATABASE "$DbName" TO "$AppUser";
@@ -95,10 +88,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "$MigratorUser" IN SCHEMA "$Schema"
 ALTER ROLE "$AppUser" SET search_path TO "$Schema", public;
 "@
 
-$Sql | docker compose -f $ComposeFile exec -T postgres psql -U $SuperUser -d $DbName
-
-if ($LASTEXITCODE -eq 0) {
-    Write-Host "SUCCESS: Roles successfully provisioned and reconciled." -ForegroundColor Green
-} else {
-    Write-Error "Failed to provision roles in PostgreSQL."
+$Sql | docker compose --project-name mediaforge -f $paths.ComposeFile exec -T postgres psql -U $SuperUser -d $DbName
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to provision roles in PostgreSQL."
 }
+
+Write-Host "SUCCESS: Roles successfully provisioned and reconciled." -ForegroundColor Green

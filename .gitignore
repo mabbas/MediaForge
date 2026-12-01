@@ -117,6 +117,10 @@ secrets/
 # ── MediaForge Deployment & Database Backups ────────────────────────────────
 deploy/.env
 deploy/.env.staging
+deploy/.dev-pids/
+deploy/backups/xpertpos_pre_gate1_*.txt
+web/.env.local
+desktop/.env.local
 deploy/backups/*
 !deploy/backups/.gitkeep
 deploy/snapshots/*

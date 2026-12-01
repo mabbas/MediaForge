@@ -36,6 +36,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ highlightJobId }) => {
     title: string;
     format: string;
     duration?: number;
+    mediaKey?: string;
   }>({
     isOpen: false,
     mediaUrl: '',
@@ -100,6 +101,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ highlightJobId }) => {
         title: art.filename,
         format: art.format,
         duration: art.duration_seconds,
+        mediaKey: art.id,
       });
     } else {
       // Trigger download to cache first
@@ -118,6 +120,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ highlightJobId }) => {
             title: art.filename,
             format: art.format,
             duration: art.duration_seconds,
+            mediaKey: art.id,
           });
         }
       } catch (err: any) {
@@ -137,84 +140,80 @@ export const JobsView: React.FC<JobsViewProps> = ({ highlightJobId }) => {
   });
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto">
-      {/* Top Bar */}
-      <div className="flex flex-col md:flex-row items-center justify-between gap-4 bg-slate-950/60 p-4 rounded-xl border border-slate-800">
+    <div className="space-y-5 max-w-6xl mx-auto">
+      <div className="mf-panel-pad flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-base font-bold text-white flex items-center space-x-2">
-            <ListTodo className="w-5 h-5 text-blue-400" />
-            <span>Background Media Processing Jobs</span>
+          <h2 className="font-display text-lg font-bold text-ink-900 flex items-center gap-2">
+            <ListTodo className="w-5 h-5 text-brand-600" />
+            Background jobs
           </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Durable PostgreSQL work items with worker fencing, lease heartbeat and real progress tracking.
+          <p className="text-sm text-ink-500 mt-1">
+            Durable work items with worker fencing, lease heartbeat, and live progress tracking.
           </p>
         </div>
 
-        <div className="flex items-center space-x-3 w-full md:w-auto justify-end">
-          {/* Operation & Status Filter */}
-          <div className="flex items-center space-x-2">
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500"
-            >
-              <option value="all">All Statuses</option>
-              <option value="queued">Queued</option>
-              <option value="running">Running</option>
-              <option value="succeeded">Succeeded</option>
-              <option value="failed">Failed</option>
-              <option value="cancelled">Cancelled</option>
-            </select>
+        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto justify-end">
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="mf-select text-sm py-2"
+          >
+            <option value="all">All statuses</option>
+            <option value="queued">Queued</option>
+            <option value="running">Running</option>
+            <option value="succeeded">Succeeded</option>
+            <option value="failed">Failed</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
 
-            <div className="flex items-center space-x-1 bg-slate-900 p-1 rounded-lg border border-slate-700 text-xs">
-              {(['all', 'clip_extract', 'merge'] as const).map((op) => (
-                <button
-                  key={op}
-                  onClick={() => setOperationFilter(op)}
-                  className={`px-2.5 py-1 rounded font-medium capitalize transition-colors ${
-                    operationFilter === op
-                      ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {op === 'all' ? 'All Ops' : op === 'clip_extract' ? 'Clips' : 'Merges'}
-                </button>
-              ))}
-            </div>
+          <div className="flex items-center gap-1 bg-ink-50 p-1 rounded-lg border border-ink-200 text-xs">
+            {(['all', 'clip_extract', 'merge'] as const).map((op) => (
+              <button
+                key={op}
+                onClick={() => setOperationFilter(op)}
+                className={`px-2.5 py-1 rounded-md font-medium capitalize transition-colors ${
+                  operationFilter === op
+                    ? 'bg-white text-brand-700 border border-brand-200 shadow-sm'
+                    : 'text-ink-500 hover:text-ink-800'
+                }`}
+              >
+                {op === 'all' ? 'All ops' : op === 'clip_extract' ? 'Clips' : 'Merges'}
+              </button>
+            ))}
           </div>
 
-          <button
-            onClick={() => loadJobs(false)}
-            disabled={isLoading}
-            className="flex items-center space-x-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium border border-slate-700 transition-colors"
-          >
+          <button onClick={() => loadJobs(false)} disabled={isLoading} className="mf-btn-secondary shrink-0">
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
+            Refresh
           </button>
         </div>
       </div>
 
       {errorMessage && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center space-x-3 text-rose-400 text-xs">
-          <AlertCircle className="w-4 h-4 shrink-0" />
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-100 flex items-start gap-3 text-rose-700 text-sm">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{errorMessage}</span>
         </div>
       )}
 
       {/* Jobs Table */}
       {filteredJobs.length === 0 ? (
-        <div className="text-center py-16 bg-slate-900/30 border border-slate-800/80 rounded-2xl">
-          <ListTodo className="w-12 h-12 text-slate-600 mx-auto mb-3" />
-          <h3 className="text-base font-semibold text-slate-300">No Background Jobs Found</h3>
-          <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-            No background media processing jobs match your filter.
+        <div className="mf-panel text-center py-14">
+          <ListTodo className="w-12 h-12 text-ink-300 mx-auto mb-3" />
+          <h3 className="text-base font-semibold text-ink-800">No background jobs found</h3>
+          <p className="text-sm text-ink-500 mt-1 max-w-sm mx-auto">
+            No media processing jobs match your filter.
           </p>
         </div>
       ) : (
-        <div className="bg-slate-900/40 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
+        <div className="mf-panel overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-ink-100 bg-ink-50/70 flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-[0.08em] text-ink-600">Job queue</h3>
+            <span className="text-xs text-ink-500 font-semibold">{filteredJobs.length} jobs</span>
+          </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-950/70 border-b border-slate-800 text-slate-400 uppercase font-semibold tracking-wider">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-white border-b border-ink-100 text-[11px] uppercase tracking-wide text-ink-400 font-semibold">
                 <tr>
                   <th className="px-4 py-3">Job ID</th>
                   <th className="px-4 py-3">Operation</th>
@@ -225,7 +224,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ highlightJobId }) => {
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/60">
+              <tbody className="divide-y divide-ink-100">
                 {filteredJobs.map((job) => {
                   const isHighlighted = job.job_id === highlightJobId;
                   const canCancel = ['queued', 'running'].includes(job.status) && !job.cancellation_requested;
@@ -235,21 +234,21 @@ export const JobsView: React.FC<JobsViewProps> = ({ highlightJobId }) => {
                     <tr
                       key={job.job_id}
                       onClick={() => setSelectedJob(job)}
-                      className={`hover:bg-slate-800/40 cursor-pointer transition-colors ${
-                        isHighlighted ? 'bg-blue-500/10' : ''
+                      className={`hover:bg-ink-50/80 cursor-pointer transition-colors ${
+                        isHighlighted ? 'bg-brand-50/60' : ''
                       }`}
                     >
                       <td className="px-4 py-3.5">
-                        <div className="font-mono text-slate-300 font-medium truncate max-w-[150px]">
+                        <div className="font-mono text-ink-700 font-medium truncate max-w-[150px]">
                           {job.job_id}
                         </div>
                       </td>
                       <td className="px-4 py-3.5">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-300 uppercase flex items-center space-x-1 w-max">
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-ink-50 text-ink-600 border border-ink-200 uppercase flex items-center gap-1 w-max">
                           {job.operation_type === 'clip_extract' ? (
-                            <Scissors className="w-3 h-3 text-emerald-400" />
+                            <Scissors className="w-3 h-3 text-brand-600" />
                           ) : (
-                            <Layers className="w-3 h-3 text-purple-400" />
+                            <Layers className="w-3 h-3 text-brand-600" />
                           )}
                           <span>{job.operation_type === 'clip_extract' ? 'Clip' : 'Merge'}</span>
                         </span>
@@ -257,42 +256,42 @@ export const JobsView: React.FC<JobsViewProps> = ({ highlightJobId }) => {
                       <td className="px-4 py-3.5">
                         <StatusBadge status={job.status} />
                         {job.cancellation_requested && (
-                          <span className="ml-1.5 text-[10px] text-amber-400 italic">(Cancelling)</span>
+                          <span className="ml-1.5 text-[10px] text-amber-600 italic">(Cancelling)</span>
                         )}
                       </td>
                       <td className="px-4 py-3.5">
                         <div className="w-28">
-                          <div className="flex justify-between text-[10px] text-slate-400 mb-1">
+                          <div className="flex justify-between text-[11px] text-ink-500 mb-1">
                             <span>{Math.round(job.progress_percent)}%</span>
                           </div>
-                          <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                          <div className="w-full bg-ink-100 h-1.5 rounded-full overflow-hidden">
                             <div
                               className={`h-full transition-all duration-300 ${
                                 job.status === 'succeeded'
                                   ? 'bg-emerald-500'
                                   : job.status === 'failed'
                                   ? 'bg-rose-500'
-                                  : 'bg-blue-500'
+                                  : 'bg-brand-500'
                               }`}
                               style={{ width: `${Math.max(job.progress_percent, job.status === 'succeeded' ? 100 : 0)}%` }}
                             />
                           </div>
                         </div>
                       </td>
-                      <td className="px-4 py-3.5 text-slate-400">
+                      <td className="px-4 py-3.5 text-ink-600">
                         {job.attempt_count} / {job.max_attempts}
                       </td>
-                      <td className="px-4 py-3.5 text-slate-400 font-mono text-[11px]">
+                      <td className="px-4 py-3.5 text-ink-500 font-mono text-[11px]">
                         {new Date(job.created_at).toLocaleTimeString()}
                       </td>
-                      <td className="px-4 py-3.5 text-right space-x-2" onClick={(e) => e.stopPropagation()}>
+                      <td className="px-4 py-3.5 text-right space-x-1.5" onClick={(e) => e.stopPropagation()}>
                         {job.status === 'succeeded' && job.result_artifact && (
                           <button
                             onClick={() => handlePlayArtifact(job)}
-                            className="inline-flex items-center space-x-1 px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 rounded-lg text-xs font-medium border border-emerald-500/30 transition-colors"
+                            className="mf-chip border-emerald-200 bg-emerald-50 text-emerald-700"
                           >
-                            <Play className="w-3 h-3 fill-emerald-400" />
-                            <span>Play Result</span>
+                            <Play className="w-3 h-3 fill-emerald-600" />
+                            Play result
                           </button>
                         )}
 
@@ -300,16 +299,16 @@ export const JobsView: React.FC<JobsViewProps> = ({ highlightJobId }) => {
                           <button
                             onClick={() => handleCancel(job.job_id)}
                             disabled={isCancelling}
-                            className="inline-flex items-center space-x-1 px-2.5 py-1 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 rounded-lg text-xs font-medium border border-rose-500/30 transition-colors"
+                            className="mf-chip border-rose-200 bg-rose-50 text-rose-700"
                           >
                             <XCircle className="w-3 h-3" />
-                            <span>{isCancelling ? 'Cancelling...' : 'Cancel'}</span>
+                            <span>{isCancelling ? 'Cancelling…' : 'Cancel'}</span>
                           </button>
                         )}
 
                         <button
                           onClick={() => setSelectedJob(job)}
-                          className="inline-flex items-center space-x-1 px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs transition-colors"
+                          className="mf-chip border-ink-200 bg-white text-ink-700"
                           title="View Details"
                         >
                           <Info className="w-3 h-3" />
@@ -326,68 +325,65 @@ export const JobsView: React.FC<JobsViewProps> = ({ highlightJobId }) => {
 
       {/* Job Details Modal */}
       {selectedJob && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="w-full max-w-2xl bg-slate-900 border border-slate-700 rounded-xl overflow-hidden shadow-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink-900/40 backdrop-blur-sm p-4">
+          <div className="w-full max-w-2xl mf-panel rounded-2xl overflow-hidden shadow-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-ink-100 pb-3">
               <div>
-                <h3 className="text-base font-bold text-white">Job Details</h3>
-                <p className="text-xs text-slate-400 font-mono mt-0.5">{selectedJob.job_id}</p>
+                <h3 className="font-display text-base font-bold text-ink-900">Job details</h3>
+                <p className="text-xs text-ink-500 font-mono mt-0.5">{selectedJob.job_id}</p>
               </div>
-              <button
-                onClick={() => setSelectedJob(null)}
-                className="text-slate-400 hover:text-white text-xs px-2.5 py-1 rounded-lg bg-slate-800"
-              >
+              <button onClick={() => setSelectedJob(null)} className="mf-btn-secondary text-xs py-1.5">
                 Close
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-4 text-xs">
+            <div className="grid grid-cols-2 gap-4 text-sm">
               <div>
-                <span className="text-slate-500">Operation:</span>
-                <div className="font-semibold text-slate-200 uppercase mt-0.5">{selectedJob.operation_type}</div>
+                <span className="mf-label">Operation</span>
+                <div className="font-semibold text-ink-800 uppercase">{selectedJob.operation_type}</div>
               </div>
               <div>
-                <span className="text-slate-500">Status:</span>
+                <span className="mf-label">Status</span>
                 <div className="mt-0.5">
                   <StatusBadge status={selectedJob.status} />
                 </div>
               </div>
               <div>
-                <span className="text-slate-500">Progress:</span>
-                <div className="font-semibold text-slate-200 mt-0.5">{selectedJob.progress_percent}%</div>
+                <span className="mf-label">Progress</span>
+                <div className="font-semibold text-ink-800">{selectedJob.progress_percent}%</div>
               </div>
               <div>
-                <span className="text-slate-500">Attempts / Max:</span>
-                <div className="font-semibold text-slate-200 mt-0.5">
+                <span className="mf-label">Attempts / max</span>
+                <div className="font-semibold text-ink-800">
                   {selectedJob.attempt_count} / {selectedJob.max_attempts}
                 </div>
               </div>
               <div>
-                <span className="text-slate-500">Assigned Worker:</span>
-                <div className="font-mono text-slate-300 mt-0.5 truncate">
-                  {selectedJob.claimed_by || 'Unclaimed / Finished'}
+                <span className="mf-label">Assigned worker</span>
+                <div className="font-mono text-ink-700 truncate">
+                  {selectedJob.claimed_by || 'Unclaimed / finished'}
                 </div>
               </div>
               <div>
-                <span className="text-slate-500">Created At:</span>
-                <div className="font-mono text-slate-300 mt-0.5">
+                <span className="mf-label">Created at</span>
+                <div className="font-mono text-ink-700">
                   {new Date(selectedJob.created_at).toLocaleString()}
                 </div>
               </div>
             </div>
 
             {selectedJob.error_message && (
-              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-rose-400 text-xs">
-                <span className="font-semibold">Error Message: </span>
+              <div className="p-3 bg-rose-50 border border-rose-100 rounded-xl text-rose-700 text-sm">
+                <span className="font-semibold">Error: </span>
                 {selectedJob.error_message}
               </div>
             )}
 
             {selectedJob.result_artifact && (
-              <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-xs space-y-1">
-                <div className="font-semibold text-emerald-400">Result Artifact Created:</div>
-                <div className="text-slate-300">Filename: {selectedJob.result_artifact.filename}</div>
-                <div className="text-slate-400 font-mono text-[10px]">ID: {selectedJob.result_artifact.id}</div>
+              <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-xl text-sm space-y-1">
+                <div className="font-semibold text-emerald-800">Result artifact created</div>
+                <div className="text-ink-700">Filename: {selectedJob.result_artifact.filename}</div>
+                <div className="text-ink-500 font-mono text-[11px]">ID: {selectedJob.result_artifact.id}</div>
               </div>
             )}
           </div>
@@ -402,6 +398,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ highlightJobId }) => {
         title={playerModal.title}
         format={playerModal.format}
         duration={playerModal.duration}
+        mediaKey={playerModal.mediaKey}
       />
     </div>
   );

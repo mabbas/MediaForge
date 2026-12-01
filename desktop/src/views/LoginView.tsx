@@ -29,108 +29,93 @@ export const LoginView: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen w-screen flex items-center justify-center bg-slate-950 p-6 select-none">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-8 backdrop-blur">
-        {/* Brand */}
-        <div className="text-center mb-8">
-          <div className="w-12 h-12 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 mx-auto flex items-center justify-center font-bold text-xl text-slate-950 shadow-lg shadow-emerald-500/20 mb-3">
+    <div className="min-h-screen w-screen flex items-center justify-center bg-canvas p-6 select-none">
+      <div className="w-full max-w-[420px] mf-panel p-6 shadow-raise">
+        <div className="flex items-center gap-3 mb-6">
+          <div className="w-10 h-10 rounded-lg bg-kpi flex items-center justify-center font-display font-bold text-sm text-white">
             MF
           </div>
-          <h2 className="text-2xl font-bold text-white tracking-tight">MediaForge Desktop</h2>
-          <p className="text-sm text-slate-400 mt-1">Sign in to your media processing workspace</p>
+          <div>
+            <h2 className="font-display text-[18px] font-bold text-ink-900 leading-tight">MediaForge</h2>
+            <p className="text-[12px] text-ink-500">Sign in to your desktop workspace</p>
+          </div>
         </div>
 
-        {/* Error Alert */}
         {error && (
-          <div className="mb-6 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start space-x-3 text-rose-400">
-            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-            <div className="text-xs">
-              <span className="font-semibold">Authentication failed: </span>
+          <div className="mb-4 mf-alert-danger flex items-start gap-2 text-[12.5px]">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-semibold">Sign-in failed. </span>
               {error}
             </div>
           </div>
         )}
 
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Email Address
-            </label>
+            <label className="mf-label">Email</label>
             <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500">
-                <Mail className="w-4 h-4" />
-              </div>
+              <Mail className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
               <input
                 type="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="developer@mediaforge.local"
-                className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
+                placeholder="system@grabitdown.local"
+                className="mf-input pl-9"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Password
-            </label>
+            <label className="mf-label">Password</label>
             <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500">
-                <Lock className="w-4 h-4" />
-              </div>
+              <Lock className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
               <input
                 type="password"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••••••"
-                className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
+                className="mf-input pl-9"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Tenant Slug <span className="text-slate-500 normal-case font-normal">(Optional, defaults to default)</span>
+            <label className="mf-label">
+              Tenant <span className="font-normal text-ink-400">(optional)</span>
             </label>
             <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500">
-                <Building className="w-4 h-4" />
-              </div>
+              <Building className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
               <input
                 type="text"
                 value={tenantSlug}
                 onChange={(e) => setTenantSlug(e.target.value)}
                 placeholder="default"
-                className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
+                className="mf-input pl-9"
               />
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="w-full mt-6 py-2.5 px-4 bg-emerald-500 hover:bg-emerald-600 disabled:bg-emerald-500/50 text-slate-950 font-semibold rounded-lg text-sm flex items-center justify-center space-x-2 transition-all shadow-md shadow-emerald-500/20 active:scale-[0.99]"
-          >
+          <button type="submit" disabled={isSubmitting} className="mf-btn-primary w-full h-9 mt-1">
             {isSubmitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Signing in...</span>
+                Signing in…
               </>
             ) : (
               <>
-                <span>Sign In</span>
+                Sign in
                 <ArrowRight className="w-4 h-4" />
               </>
             )}
           </button>
         </form>
 
-        <div className="mt-6 text-center text-xs text-slate-500">
-          Connected to local FastAPI engine (<code className="text-slate-400">127.0.0.1:58000</code>)
-        </div>
+        <p className="mt-5 text-center text-[11.5px] text-ink-400">
+          Local API · <code className="text-ink-600">127.0.0.1:58000</code>
+        </p>
       </div>
     </div>
   );

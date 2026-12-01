@@ -240,11 +240,26 @@ class ApiClient {
   async listDownloads(): Promise<{ success: boolean; jobs: DownloadJob[]; total: number }> {
     const data = await this.request<{ success: boolean; jobs: DownloadJob[]; total: number }>('/downloads', { method: 'GET' });
     if (data && Array.isArray(data.jobs)) {
-      data.jobs = data.jobs.map((j: any) => ({
-        ...j,
-        id: j.id || j.job_id,
-        job_id: j.job_id || j.id,
-      }));
+      data.jobs = data.jobs.map((j: any) => {
+        const progressRaw = j.progress ?? j.progress_percent ?? 0;
+        const progress = typeof progressRaw === 'number' && Number.isFinite(progressRaw) ? progressRaw : 0;
+        const filePath = j.file_path || undefined;
+        const filenameFromPath =
+          typeof filePath === 'string' && filePath.length > 0
+            ? filePath.replace(/\\/g, '/').split('/').pop()
+            : undefined;
+        return {
+          ...j,
+          id: j.id || j.job_id,
+          job_id: j.job_id || j.id,
+          progress,
+          file_path: filePath,
+          filename: j.filename || filenameFromPath,
+          file_size: j.file_size ?? j.file_size_bytes,
+          file_size_human: j.file_size_human,
+          title: j.title || filenameFromPath || '',
+        };
+      });
     }
     return data;
   }
@@ -277,6 +292,10 @@ class ApiClient {
     return this.request<{ success: boolean; message: string }>(`/downloads/${jobId}/move-down`, { method: 'POST' });
   }
 
+  async deleteDownload(jobId: string): Promise<{ success: boolean; detail: string }> {
+    return this.request<{ success: boolean; detail: string }>(`/downloads/${jobId}`, { method: 'DELETE' });
+  }
+
   // Media Artifacts
   async listArtifacts(params?: { artifact_type?: string; status?: string; limit?: number; offset?: number }): Promise<ArtifactListResponse> {
     const query = new URLSearchParams();
@@ -290,6 +309,10 @@ class ApiClient {
 
   async getArtifact(id: string): Promise<MediaArtifact> {
     return this.request<MediaArtifact>(`/artifacts/${id}`, { method: 'GET' });
+  }
+
+  async deleteArtifact(id: string): Promise<{ success: boolean; detail: string }> {
+    return this.request<{ success: boolean; detail: string }>(`/artifacts/${id}`, { method: 'DELETE' });
   }
 
   getArtifactDownloadUrl(id: string): string {

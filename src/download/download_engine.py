@@ -262,6 +262,29 @@ class DownloadEngine:
             return False
         return True
 
+    def remove_job(
+        self,
+        job_id: str,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> bool:
+        """Permanently drop a tracked job from engine memory (after file/DB delete)."""
+        self.cancel_job(job_id, tenant_id=tenant_id, user_id=user_id)
+        with self._jobs_lock:
+            existing = self._jobs.get(job_id)
+            if existing is None:
+                self._deferred.pop(job_id, None)
+                self._futures.pop(job_id, None)
+                return True
+            if not self._check_ownership(existing, tenant_id, user_id):
+                return False
+            self._jobs.pop(job_id, None)
+            self._deferred.pop(job_id, None)
+            self._futures.pop(job_id, None)
+        self._queue.remove(job_id)
+        self._progress_tracker.remove(job_id)
+        return True
+
     def cancel_job(
         self,
         job_id: str,

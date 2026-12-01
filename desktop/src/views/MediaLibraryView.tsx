@@ -16,6 +16,11 @@ import {
   CheckCircle2,
   Loader2,
   AlertCircle,
+  FolderOpen,
+  Save,
+  Pencil,
+  FolderInput,
+  Trash2,
 } from 'lucide-react';
 
 interface MediaLibraryViewProps {
@@ -54,6 +59,8 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   const [cachedMap, setCachedMap] = useState<Record<string, { isCached: boolean; mediaUrl?: string }>>({});
   const [downloadingMap, setDownloadingMap] = useState<Record<string, number>>({});
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<UnifiedMediaItem | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Player state
   const [playerModal, setPlayerModal] = useState<{
@@ -62,6 +69,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
     title: string;
     format: string;
     duration?: number;
+    mediaKey?: string;
   }>({
     isOpen: false,
     mediaUrl: '',
@@ -152,26 +160,38 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
     }
   }, [user?.tenant_id]);
 
-  const handleDownload = async (item: UnifiedMediaItem) => {
-    if (!window.mediaforge || !user) return;
+  const ensureCached = async (item: UnifiedMediaItem): Promise<string | null> => {
+    const existing = cachedMap[item.id];
+    if (existing?.isCached && existing.mediaUrl) {
+      return existing.mediaUrl;
+    }
+    if (!window.mediaforge || !user) {
+      alert('Desktop media bridge is unavailable. Restart MediaForge Desktop.');
+      return null;
+    }
+
     setDownloadingMap((prev) => ({ ...prev, [item.id]: 0 }));
     try {
       const res = await window.mediaforge.media.download({
         artifactId: item.id,
         downloadUrl: item.downloadUrl,
-        filename: item.filename,
+        filename: item.filename || `${item.title || 'video'}.mp4`,
         tenantId: user.tenant_id,
         expectedSha256: item.sha256,
       });
 
-      if (res.success) {
+      if (res.success && res.mediaUrl) {
         setCachedMap((prev) => ({
           ...prev,
           [item.id]: { isCached: true, mediaUrl: res.mediaUrl },
         }));
+        return res.mediaUrl;
       }
+      alert('Could not prepare this video for playback.');
+      return null;
     } catch (err: any) {
-      alert(`Download error: ${err.message}`);
+      alert(`Could not prepare video: ${err?.message || err}`);
+      return null;
     } finally {
       setDownloadingMap((prev) => {
         const next = { ...prev };
@@ -181,26 +201,141 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
     }
   };
 
-  const handlePlay = (item: UnifiedMediaItem) => {
-    const cache = cachedMap[item.id];
-    if (cache && cache.isCached && cache.mediaUrl) {
-      setPlayerModal({
-        isOpen: true,
-        mediaUrl: cache.mediaUrl,
-        title: item.title,
-        format: item.format,
-        duration: item.duration,
-      });
+  const handleDownload = async (item: UnifiedMediaItem) => {
+    await ensureCached(item);
+  };
+
+  const handlePlay = async (item: UnifiedMediaItem) => {
+    if (!['ready', 'completed'].includes((item.status || '').toLowerCase())) {
+      alert('This video is not ready to play yet.');
+      return;
+    }
+    const mediaUrl = await ensureCached(item);
+    if (!mediaUrl) return;
+    setPlayerModal({
+      isOpen: true,
+      mediaUrl,
+      title: item.title,
+      format: item.format,
+      duration: item.duration,
+      mediaKey: item.id,
+    });
+  };
+
+  const handleRevealInFolder = async (item: UnifiedMediaItem) => {
+    if (!window.mediaforge?.media.revealInFolder) return;
+    try {
+      if (!cachedMap[item.id]?.isCached) {
+        await handleDownload(item);
+      }
+      const res = await window.mediaforge.media.revealInFolder(item.id);
+      if (!res.success) {
+        alert(res.error || 'Could not locate file in folder.');
+      }
+    } catch (err: any) {
+      alert(err.message || 'Locate failed');
+    }
+  };
+
+  const handleSaveAs = async (item: UnifiedMediaItem) => {
+    if (!window.mediaforge?.media.saveAs) return;
+    try {
+      if (!cachedMap[item.id]?.isCached) {
+        await handleDownload(item);
+      }
+      const res = await window.mediaforge.media.saveAs(item.id, item.filename || item.title);
+      if (!res.success && !res.cancelled) {
+        alert(res.error || 'Save As failed.');
+      }
+    } catch (err: any) {
+      alert(err.message || 'Save As failed');
+    }
+  };
+
+  const handleRename = async (item: UnifiedMediaItem) => {
+    if (!window.mediaforge?.media.rename) return;
+    try {
+      if (!cachedMap[item.id]?.isCached) {
+        await handleDownload(item);
+      }
+      const current = item.filename || item.title || 'video.mp4';
+      const next = window.prompt('Rename video file', current);
+      if (next === null) return;
+      const res = await window.mediaforge.media.rename(item.id, next.trim());
+      if (!res.success) {
+        alert(res.error || 'Rename failed.');
+        return;
+      }
+      if (res.filename) {
+        setItems((prev) =>
+          prev.map((row) =>
+            row.id === item.id
+              ? { ...row, filename: res.filename!, title: res.filename! }
+              : row
+          )
+        );
+        setCachedMap((prev) => ({
+          ...prev,
+          [item.id]: {
+            isCached: true,
+            mediaUrl: res.mediaUrl || prev[item.id]?.mediaUrl,
+          },
+        }));
+      }
+    } catch (err: any) {
+      alert(err.message || 'Rename failed');
+    }
+  };
+
+  const handleArrangeInFolder = async (item: UnifiedMediaItem) => {
+    if (!window.mediaforge?.media.arrangeInFolder) return;
+    try {
+      if (!cachedMap[item.id]?.isCached) {
+        await handleDownload(item);
+      }
+      const res = await window.mediaforge.media.arrangeInFolder(item.id);
+      if (!res.success && !res.cancelled) {
+        alert(res.error || 'Could not arrange file into folder.');
+      }
+    } catch (err: any) {
+      alert(err.message || 'Arrange failed');
     }
   };
 
   const handleStartClip = (item: UnifiedMediaItem) => {
+    // Always use stable job:/artifact: IDs — relative paths break when DB
+    // status/path is stale or filenames use yt-dlp punctuation variants.
     const sourceIdentifier =
-      item.sourceType === 'artifact'
-        ? (item.rawItem as MediaArtifact).storage_path || item.id
-        : item.filename ? `downloads/${item.filename}` : item.id;
+      item.sourceType === 'artifact' ? `artifact:${item.id}` : `job:${item.id}`;
     onSelectForClip(sourceIdentifier, item.duration);
     onNavigate('clip');
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      if (deleteTarget.sourceType === 'artifact') {
+        await api.deleteArtifact(deleteTarget.id);
+      } else {
+        await api.deleteDownload(deleteTarget.id);
+      }
+      if (window.mediaforge?.media?.deleteCache) {
+        await window.mediaforge.media.deleteCache(deleteTarget.id);
+      }
+      setSelectedMergeClipIds((prev) => prev.filter((id) => id !== deleteTarget.id));
+      setCachedMap((prev) => {
+        const next = { ...prev };
+        delete next[deleteTarget.id];
+        return next;
+      });
+      setDeleteTarget(null);
+      await loadMedia();
+    } catch (err: any) {
+      alert(err?.detail || err?.message || 'Failed to delete file');
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   const toggleMergeSelect = (id: string) => {
@@ -234,30 +369,45 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
   });
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto">
-      {/* Top Filter and Actions Bar */}
-      <div className="flex flex-col md:flex-row items-center justify-between gap-4 bg-slate-950/60 p-4 rounded-xl border border-slate-800">
-        <div className="flex items-center space-x-3 w-full md:w-auto">
-          <div className="relative flex-1 md:w-64">
-            <Search className="w-4 h-4 absolute left-3 top-3 text-slate-500" />
+    <div className="space-y-5 max-w-6xl mx-auto">
+      <div className="mf-panel-pad flex items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-lg font-bold text-ink-900 flex items-center gap-2">
+            <Film className="w-5 h-5 text-brand-600" />
+            Media library
+          </h2>
+          <p className="text-sm text-ink-500 mt-1">
+            Browse artifacts and completed downloads, cache locally for playback, clip, or merge.
+          </p>
+        </div>
+        <button onClick={loadMedia} disabled={isLoading} className="mf-btn-secondary shrink-0">
+          <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+      </div>
+
+      <div className="mf-panel-pad flex flex-col md:flex-row items-center justify-between gap-4">
+        <div className="flex items-center gap-3 w-full md:w-auto">
+          <div className="relative flex-1 md:w-72">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-ink-400" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search filename or ID..."
-              className="w-full pl-9 pr-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
+              className="mf-input pl-9 text-sm"
             />
           </div>
 
-          <div className="flex items-center space-x-1 bg-slate-900 p-1 rounded-lg border border-slate-700 text-xs">
+          <div className="flex items-center gap-1 bg-ink-50 p-1 rounded-lg border border-ink-200 text-xs">
             {(['all', 'clip', 'merge', 'download'] as const).map((t) => (
               <button
                 key={t}
                 onClick={() => setTypeFilter(t)}
-                className={`px-2.5 py-1 rounded capitalize font-medium transition-colors ${
+                className={`px-2.5 py-1 rounded-md capitalize font-medium transition-colors ${
                   typeFilter === t
-                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-white text-brand-700 border border-brand-200 shadow-sm'
+                    : 'text-ink-500 hover:text-ink-800'
                 }`}
               >
                 {t}
@@ -266,65 +416,51 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center space-x-3 w-full md:w-auto justify-end">
+        <div className="flex items-center gap-3 w-full md:w-auto justify-end">
           {selectedMergeClipIds.length >= 2 && (
-            <button
-              onClick={handleLaunchMerge}
-              className="flex items-center space-x-1.5 px-3.5 py-1.5 bg-purple-500 hover:bg-purple-600 text-slate-950 rounded-lg text-xs font-semibold transition-colors shadow-md shadow-purple-500/20"
-            >
+            <button onClick={handleLaunchMerge} className="mf-btn-primary">
               <Layers className="w-3.5 h-3.5" />
-              <span>Merge Selected ({selectedMergeClipIds.length})</span>
+              Merge selected ({selectedMergeClipIds.length})
             </button>
           )}
-
-          <button
-            onClick={loadMedia}
-            disabled={isLoading}
-            className="flex items-center space-x-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium border border-slate-700 transition-colors shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
         </div>
       </div>
 
       {errorMessage && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center space-x-3 text-rose-400 text-xs">
-          <AlertCircle className="w-4 h-4 shrink-0" />
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-100 flex items-start gap-3 text-rose-700 text-sm">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{errorMessage}</span>
         </div>
       )}
 
       {/* Media Table */}
       {filteredItems.length === 0 ? (
-        <div className="text-center py-16 bg-slate-900/30 border border-slate-800/80 rounded-2xl">
-          <Film className="w-12 h-12 text-slate-600 mx-auto mb-3" />
-          <h3 className="text-base font-semibold text-slate-300">No Media Found</h3>
-          <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto mb-4">
+        <div className="mf-panel text-center py-14">
+          <Film className="w-12 h-12 text-ink-300 mx-auto mb-3" />
+          <h3 className="text-base font-semibold text-ink-800">No media found</h3>
+          <p className="text-sm text-ink-500 mt-1 max-w-sm mx-auto mb-4">
             No artifacts or completed downloads match your criteria.
           </p>
-          <div className="flex items-center justify-center space-x-3">
-            <button
-              onClick={() => onNavigate('downloads')}
-              className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-slate-950 rounded-lg text-xs font-semibold flex items-center space-x-1.5"
-            >
+          <div className="flex items-center justify-center gap-3">
+            <button onClick={() => onNavigate('downloads')} className="mf-btn-primary">
               <Download className="w-3.5 h-3.5" />
-              <span>Download a Video</span>
+              Download a video
             </button>
-            <button
-              onClick={() => onNavigate('clip')}
-              className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-medium border border-slate-700"
-            >
-              <Scissors className="w-3.5 h-3.5 text-purple-400" />
-              <span>Create Clip</span>
+            <button onClick={() => onNavigate('clip')} className="mf-btn-secondary">
+              <Scissors className="w-3.5 h-3.5 text-brand-600" />
+              Create clip
             </button>
           </div>
         </div>
       ) : (
-        <div className="bg-slate-900/40 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
+        <div className="mf-panel overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-ink-100 bg-ink-50/70 flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-[0.08em] text-ink-600">Library items</h3>
+            <span className="text-xs text-ink-500 font-semibold">{filteredItems.length} shown</span>
+          </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-950/70 border-b border-slate-800 text-slate-400 uppercase font-semibold tracking-wider">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-white border-b border-ink-100 text-[11px] uppercase tracking-wide text-ink-400 font-semibold">
                 <tr>
                   <th className="px-3 py-3 w-8">
                     <span className="sr-only">Select</span>
@@ -338,7 +474,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/60">
+              <tbody className="divide-y divide-ink-100">
                 {filteredItems.map((item) => {
                   const isCached = cachedMap[item.id]?.isCached;
                   const downloadProgress = downloadingMap[item.id];
@@ -351,8 +487,8 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                   return (
                     <tr
                       key={item.id}
-                      className={`hover:bg-slate-800/30 transition-colors ${
-                        isSelectedForMerge ? 'bg-purple-500/10' : ''
+                      className={`hover:bg-ink-50/80 transition-colors ${
+                        isSelectedForMerge ? 'bg-brand-50/60' : ''
                       }`}
                     >
                       <td className="px-3 py-3.5 text-center">
@@ -361,94 +497,192 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
                             type="checkbox"
                             checked={isSelectedForMerge}
                             onChange={() => toggleMergeSelect(item.id)}
-                            className="rounded border-slate-700 bg-slate-900 text-purple-500 focus:ring-0"
+                            className="rounded border-ink-300 text-brand-600 focus:ring-brand-500"
                             title="Select for merge"
                           />
                         ) : null}
                       </td>
                       <td className="px-4 py-3.5">
-                        <div className="font-medium text-slate-200 truncate max-w-xs">{item.title}</div>
-                        <div className="text-[10px] text-slate-500 font-mono mt-0.5 truncate max-w-xs">ID: {item.id}</div>
+                        <div className="font-semibold text-ink-900 truncate max-w-xs">{item.title}</div>
+                        <div className="text-[11px] text-ink-400 font-mono mt-0.5 truncate max-w-xs">ID: {item.id}</div>
                       </td>
                       <td className="px-4 py-3.5">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-300 uppercase">
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-ink-50 text-ink-600 border border-ink-200 uppercase">
                           {item.sourceType === 'artifact'
                             ? (item.rawItem as MediaArtifact).artifact_type
                             : 'download'}
                         </span>
                       </td>
-                      <td className="px-4 py-3.5 text-slate-300">
+                      <td className="px-4 py-3.5 text-ink-600">
                         {item.duration > 0
                           ? `${Math.floor(item.duration / 60)}:${Math.floor(item.duration % 60)
                               .toString()
                               .padStart(2, '0')}`
                           : '--:--'}
                       </td>
-                      <td className="px-4 py-3.5 text-slate-300">{item.sizeHuman}</td>
+                      <td className="px-4 py-3.5 text-ink-600">{item.sizeHuman}</td>
                       <td className="px-4 py-3.5">
                         <StatusBadge status={item.status} />
                       </td>
                       <td className="px-4 py-3.5">
                         {isCached ? (
-                          <div className="flex items-center space-x-1.5 text-emerald-400">
+                          <div className="flex items-center gap-1.5 text-emerald-700">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span className="text-[11px] font-medium">Cached</span>
+                            <span className="text-[11px] font-medium">Ready</span>
                           </div>
                         ) : isDownloading ? (
                           <div className="w-24">
-                            <div className="flex justify-between text-[10px] text-slate-400 mb-1">
-                              <span>Downloading</span>
+                            <div className="flex justify-between text-[11px] text-ink-500 mb-1">
+                              <span>Preparing</span>
                               <span>{downloadProgress}%</span>
                             </div>
-                            <div className="w-full bg-slate-800 h-1 rounded-full overflow-hidden">
+                            <div className="w-full bg-ink-100 h-1.5 rounded-full overflow-hidden">
                               <div
-                                className="bg-emerald-500 h-full transition-all duration-300"
+                                className="bg-brand-500 h-full transition-all duration-300"
                                 style={{ width: `${downloadProgress}%` }}
                               />
                             </div>
                           </div>
                         ) : (
-                          <span className="text-[11px] text-slate-500">Not Cached</span>
+                          <span className="text-[11px] text-ink-400">Needs prepare</span>
                         )}
                       </td>
-                      <td className="px-4 py-3.5 text-right space-x-2">
-                        {isCached ? (
+                      <td className="px-4 py-3.5 text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-1.5 max-w-[320px]">
                           <button
-                            onClick={() => handlePlay(item)}
-                            className="inline-flex items-center space-x-1 px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 rounded-lg text-xs font-medium border border-emerald-500/30 transition-colors"
-                          >
-                            <Play className="w-3 h-3 fill-emerald-400" />
-                            <span>Play</span>
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => handleDownload(item)}
-                            disabled={isDownloading || !['ready', 'completed'].includes(item.status)}
-                            className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 rounded-lg text-xs font-medium border border-slate-700 transition-colors"
+                            onClick={() => void handlePlay(item)}
+                            disabled={
+                              isDownloading || !['ready', 'completed'].includes(item.status)
+                            }
+                            className="mf-chip border-emerald-200 bg-emerald-50 text-emerald-700 disabled:opacity-50"
+                            title={
+                              isCached
+                                ? 'Play'
+                                : 'Prepare local copy (first time) then play'
+                            }
                           >
                             {isDownloading ? (
-                              <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
+                              <Loader2 className="w-3 h-3 animate-spin text-brand-600" />
                             ) : (
-                              <Download className="w-3 h-3" />
+                              <Play className="w-3 h-3 fill-emerald-600" />
                             )}
-                            <span>{isDownloading ? 'Saving...' : 'Download'}</span>
+                            {isDownloading ? 'Preparing…' : 'Play'}
                           </button>
-                        )}
 
-                        <button
-                          onClick={() => handleStartClip(item)}
-                          className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-purple-400 rounded-lg text-xs font-medium border border-slate-700 transition-colors"
-                          title="Extract Clip from this video"
-                        >
-                          <Scissors className="w-3 h-3" />
-                          <span>Clip</span>
-                        </button>
+                          <button
+                            onClick={() => handleRevealInFolder(item)}
+                            disabled={isDownloading || !['ready', 'completed'].includes(item.status)}
+                            className="mf-chip border-ink-200 bg-white text-ink-700 disabled:opacity-50"
+                            title="Locate in Windows folder"
+                          >
+                            <FolderOpen className="w-3 h-3" />
+                            Locate
+                          </button>
+
+                          <button
+                            onClick={() => handleSaveAs(item)}
+                            disabled={isDownloading || !['ready', 'completed'].includes(item.status)}
+                            className="mf-chip border-ink-200 bg-white text-ink-700 disabled:opacity-50"
+                            title="Save As…"
+                          >
+                            <Save className="w-3 h-3" />
+                            Save As
+                          </button>
+
+                          <button
+                            onClick={() => handleRename(item)}
+                            disabled={isDownloading || !['ready', 'completed'].includes(item.status)}
+                            className="mf-chip border-ink-200 bg-white text-ink-700 disabled:opacity-50"
+                            title="Rename file"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Rename
+                          </button>
+
+                          <button
+                            onClick={() => handleArrangeInFolder(item)}
+                            disabled={isDownloading || !['ready', 'completed'].includes(item.status)}
+                            className="mf-chip border-ink-200 bg-white text-ink-700 disabled:opacity-50"
+                            title="Copy into a chosen folder"
+                          >
+                            <FolderInput className="w-3 h-3" />
+                            Arrange
+                          </button>
+
+                          <button
+                            onClick={() => handleStartClip(item)}
+                            className="mf-chip border-brand-200 bg-brand-50 text-brand-700"
+                            title="Extract Clip from this video"
+                          >
+                            <Scissors className="w-3 h-3" />
+                            Clip
+                          </button>
+
+                          <button
+                            onClick={() => setDeleteTarget(item)}
+                            disabled={isDownloading}
+                            className="mf-chip border-rose-200 bg-rose-50 text-rose-700 disabled:opacity-50"
+                            title="Permanently delete this file"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Delete
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Permanent delete confirmation */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-900/50 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md mf-panel rounded-2xl shadow-raise overflow-hidden">
+            <div className="px-5 py-4 border-b border-ink-100 bg-ink-50/80 flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-600" />
+              <h3 className="text-sm font-semibold text-ink-900">Delete file</h3>
+            </div>
+            <div className="px-5 py-4 space-y-3">
+              <p className="text-sm text-ink-800">
+                Are you sure you want to delete this file? This file will be permanently deleted.
+              </p>
+              <p className="text-[13px] font-medium text-ink-900 truncate" title={deleteTarget.title}>
+                {deleteTarget.title}
+              </p>
+              <p className="text-[11px] text-ink-400 font-mono truncate">ID: {deleteTarget.id}</p>
+            </div>
+            <div className="px-5 py-3 border-t border-ink-100 bg-white flex justify-end gap-2">
+              <button
+                type="button"
+                className="mf-btn-secondary"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="mf-btn bg-rose-600 text-white border-rose-600 hover:bg-rose-700 disabled:opacity-50"
+                disabled={isDeleting}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {isDeleting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Deleting…
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Yes, delete permanently
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -461,6 +695,7 @@ export const MediaLibraryView: React.FC<MediaLibraryViewProps> = ({
         title={playerModal.title}
         format={playerModal.format}
         duration={playerModal.duration}
+        mediaKey={playerModal.mediaKey}
       />
     </div>
   );

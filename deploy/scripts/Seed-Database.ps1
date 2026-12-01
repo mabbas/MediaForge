@@ -10,22 +10,24 @@
 [CmdletBinding()]
 param()
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+. "$PSScriptRoot\DevCommon.ps1"
+$paths = Get-MediaForgePaths
+Import-MediaForgeEnv -EnvPath $paths.EnvPath -RequireExists | Out-Null
 
 Write-Host "=== MediaForge Explicit Database Seeding Utility ===" -ForegroundColor Cyan
 
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$DeployDir = Split-Path -Parent $ScriptDir
-$RepoRoot = Split-Path -Parent $DeployDir
-
-Push-Location $RepoRoot
+Push-Location $paths.RepoRoot
 try {
     python -m api.services.seed
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "SUCCESS: Database seeding executed successfully." -ForegroundColor Green
-    } else {
-        Write-Error "Database seeding failed with exit code $LASTEXITCODE."
+    if ($LASTEXITCODE -ne 0) {
+        throw "Database seeding failed with exit code $LASTEXITCODE."
     }
+    Write-Host "SUCCESS: Database seeding executed successfully." -ForegroundColor Green
+    Write-Host "Default account (if created): system@grabitdown.local / tenant slug 'default'"
+    Write-Host "Set a password with: .\deploy\scripts\Set-UserPassword.ps1 -Email system@grabitdown.local"
 } finally {
     Pop-Location
 }

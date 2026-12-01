@@ -1,243 +1,209 @@
-# MediaForge / GrabItDown — Docker Development Infrastructure
+# MediaForge — Local Development Infrastructure
 
-This directory contains the self-contained, reproducible Docker Compose development infrastructure for the **MediaForge** application.
+Self-contained Docker Compose development stack for MediaForge, designed to run **alongside XpertPOS** on the same Docker Desktop without shared networks, volumes, container names, or ports.
 
----
-
-## 1. Fresh-Machine Prerequisites
-
-Before starting the infrastructure on a new developer workstation:
-
-1. **Docker Desktop for Windows:**
-   - Docker Engine v24.0+ / Compose v2.20+ installed and running.
-   - WSL2 backend enabled.
-2. **PowerShell:**
-   - Windows PowerShell 5.1 or PowerShell 7+.
-   - Execution policy allowing local scripts: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`.
-3. **Network & Ports:**
-   - The following local host ports must be free and not reserved by Windows Hyper-V:
-     - `55432` (PostgreSQL 16)
-     - `26379` (Redis 7)
-     - `51025` (Mailpit SMTP)
-     - `58025` (Mailpit Web UI)
-     - `58080` (pgAdmin 4)
+Compose project name: **`mediaforge`** (explicit in `docker-compose.yml` and `COMPOSE_PROJECT_NAME`).
 
 ---
 
-## 2. Environment Initialization
+## 1. Prerequisites
 
-To generate your local environment configuration with cryptographically secure random passwords:
+- Docker Desktop for Windows (WSL2 backend)
+- PowerShell 5.1+ or PowerShell 7+
+- Node.js 18+ and npm (Electron + Next.js)
+- Python 3.11+ recommended for host-side Alembic/seed utilities (API container uses 3.11)
+- FFmpeg/ffprobe on the host are optional when using the containerized API (image includes FFmpeg)
 
 ```powershell
-# From repository root
-cd deploy
-.\scripts\Initialize-Dev.ps1
-```
-
-- This creates `deploy/.env` from `deploy/.env.example`.
-- **Idempotency:** Existing credentials are preserved and will not be overwritten unless `-Force` is supplied.
-- **Git Security:** `deploy/.env` is strictly ignored by Git and must never be committed.
-
----
-
-## 3. Docker Compose Lifecycle
-
-All commands should be executed from the `deploy` directory:
-
-```powershell
-cd D:\Dev\MediaForge\deploy
-
-# Validate compose configuration and environment interpolation
-docker compose config
-
-# Start all services in the background
-docker compose up -d
-
-# Inspect status of services
-docker compose ps -a
-
-# View aggregated logs
-docker compose logs -f
-
-# View logs for a specific service
-docker compose logs -f postgres
-
-# Stop services (preserves all data volumes)
-docker compose stop
-
-# Shutdown services and remove container instances (preserves all data volumes)
-docker compose down
-
-# DO NOT run 'docker compose down -v' unless you explicitly intend to destroy all local database data!
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
 
 ---
 
-## 4. Services, URLs, and Ports
+## 2. Port allocation (configurable via `deploy/.env`)
 
-All services bind exclusively to `127.0.0.1` to prevent unauthorized network exposure:
+| Service | Variable | Default host port |
+|---|---|---:|
+| FastAPI | `API_PORT` | 58000 |
+| PostgreSQL 16 | `POSTGRES_PORT` | 55432 |
+| Redis 7 | `REDIS_PORT` | 26379 |
+| Mailpit SMTP | `MAILPIT_SMTP_PORT` | 51025 |
+| Mailpit Web | `MAILPIT_WEB_PORT` | 58025 |
+| pgAdmin | `PGADMIN_PORT` | 58080 |
+| Electron Vite | `VITE_PORT` | 5173 |
+| Next.js | `WEB_PORT` | 3002 |
 
-| Service | Container | Host Binding | Internal Port | Purpose |
-|---|---|---|---|---|
-| **FastAPI Backend** | `mediaforge-api` | `127.0.0.1:58000` | `8000` | Core REST/WebSocket API (`--profile api`) |
-| **PostgreSQL 16** | `postgres` | `127.0.0.1:55432` | `5432` | Primary transactional relational database |
-| **Redis 7** | `redis` | `127.0.0.1:26379` | `6379` | Cache, task queues, and download state tracking |
-| **Mailpit SMTP** | `mailpit` | `127.0.0.1:51025` | `1025` | Local SMTP capture (no external mail forwarding) |
-| **Mailpit Web UI**| `mailpit` | `127.0.0.1:58025` | `8025` | Browser interface for reviewing captured emails |
-| **pgAdmin 4** | `pgadmin` | `127.0.0.1:58080` | `80` | Database management and SQL query console |
-
----
-
-## 5. Database Connection & Role Specifications
-
-### Administrative Access (Superuser)
-- **Host:** `127.0.0.1` | **Port:** `55432` | **Database:** `grabitdown`
-- **Username:** `postgres`
-- **Password:** Defined in `deploy/.env` (`POSTGRES_PASSWORD`)
-
-### Migration Role (`gid_user` — Schema Owner / DDL)
-Used exclusively by CI/CD pipelines and local Alembic CLI for migrations.
-- **Username:** `gid_user`
-- **Permissions:** Schema owner of `gid`. Full DDL authority (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`).
-- **Alembic URL (Host):**
-  `postgresql+asyncpg://gid_user:<password>@127.0.0.1:55432/grabitdown`
-
-### Runtime Application Role (`gid_app` — Least-Privilege DML)
-Used by FastAPI application containers and local backend workers.
-- **Username:** `gid_app`
-- **Permissions:** DML only: `SELECT`, `INSERT`, `UPDATE`, `DELETE` on all tables in `gid`. **Zero DDL privileges**.
-- **Host Runtime URL:**
-  `postgresql+asyncpg://gid_app:<password>@127.0.0.1:55432/grabitdown`
-- **Docker Container Network URL:**
-  `postgresql+asyncpg://gid_app:<password>@postgres:5432/grabitdown`
-
-### pgAdmin 4 Access
-- **URL:** [http://127.0.0.1:58080](http://127.0.0.1:58080)
-- **Login Email:** `admin@mediaforge.com`
-- **Login Password:** Defined in `deploy/.env` (`PGADMIN_DEFAULT_PASSWORD`)
-- **Connecting to PostgreSQL from inside pgAdmin:**
-  - Host name / address: `postgres`
-  - Port: `5432`
-  - Maintenance database: `grabitdown`
-  - Username: `postgres`, `gid_user`, or `gid_app`
+Bindings are loopback-only (`127.0.0.1`). These defaults avoid typical XpertPOS ports (3000/3001/8083/5432/16379/…).
 
 ---
 
-## 6. Windows Excluded Port Troubleshooting
+## 3. First-time initialization
 
-Windows (via Hyper-V, WSL2, or WinNAT) frequently reserves dynamic port ranges. If a port conflict occurs during startup:
+From the repository root:
 
-1. Check active exclusions:
-   ```powershell
-   netsh interface ipv4 show excludedportrange protocol=tcp
-   ```
-2. Verify active listeners:
-   ```powershell
-   Get-NetTCPConnection -LocalPort 55432, 26379, 58025, 51025, 58080 -ErrorAction SilentlyContinue
-   ```
-3. If an exclusion overlaps:
-   - Change the conflicting port variable in `deploy/.env` (e.g., `POSTGRES_PORT=55433`).
-   - Re-run `docker compose up -d`.
-
----
-
-## 7. Database Backup & Safe Restoration
-
-Automated PowerShell utilities are located in `deploy/scripts/`:
-
-### Creating a Backup
 ```powershell
-# Creates a compressed, validated .dump in deploy/backups/
-.\scripts\Backup-Postgres.ps1
-
-# Specify database or format
-.\scripts\Backup-Postgres.ps1 -Database grabitdown -Format custom
+cd D:\Dev\MediaForge
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\deploy\scripts\Initialize-Dev.ps1
 ```
 
-### Restoring a Backup
-By default, the restore tool restores into a sandbox database (`grabitdown_restore_test`) to prevent accidental destruction of production or active development data:
+What it does:
+
+1. Reconciles `deploy/.env` (preserves existing secrets; generates only missing ones)
+2. Maps legacy keys (`APP_DB_PASSWORD` → `GID_DB_PASSWORD`, `MAILPIT_UI_PORT` → `MAILPIT_WEB_PORT`)
+3. Validates Compose with `docker compose config --quiet`
+4. Starts infrastructure (postgres/redis/mailpit/pgadmin) **without deleting volumes**
+5. Reconciles `gid_user` / `gid_app` roles
+6. Applies Alembic migrations automatically when the `gid` schema is empty
+7. Seeds default tenant/user when appropriate
+
+Useful switches:
 
 ```powershell
-# Safe sandbox restore
-.\scripts\Restore-Postgres.ps1 -BackupFile .\backups\grabitdown_backup_20261018_120000.dump -TargetDatabase grabitdown_restore_test
+.\deploy\scripts\Initialize-Dev.ps1 -InstallFrontends
+.\deploy\scripts\Initialize-Dev.ps1 -ApplyMigrations
+.\deploy\scripts\Initialize-Dev.ps1 -SkipDocker   # config only
+```
 
-# Authoritative database restore (requires explicit confirmation flag)
-.\scripts\Restore-Postgres.ps1 -BackupFile .\backups\grabitdown_backup_20261018_120000.dump -TargetDatabase grabitdown -AllowAuthoritativeOverwrite -CleanFirst
+**Never use `-Force` unless you intentionally rotate every secret** (can lock you out of an existing database volume).
+
+---
+
+## 4. Daily startup / shutdown
+
+```powershell
+# Backend + worker in Docker
+.\deploy\scripts\Start-Dev.ps1
+
+# Backend + Electron desktop
+.\deploy\scripts\Start-Dev.ps1 -Desktop
+
+# Backend + Electron + Next.js (port 3002)
+.\deploy\scripts\Start-Dev.ps1 -Desktop -Web
+
+# Status
+.\deploy\scripts\Status-Dev.ps1
+
+# Stop MediaForge only (volumes preserved; XpertPOS untouched)
+.\deploy\scripts\Stop-Dev.ps1
+```
+
+Equivalent Compose (from `deploy/`):
+
+```powershell
+docker compose --project-name mediaforge --profile api --profile workers up -d --build
+docker compose --project-name mediaforge --profile api --profile workers down
 ```
 
 ---
 
-## 8. Data Persistence Architecture
+## 5. Isolation model
 
-All service data is isolated in Docker-managed named volumes:
-- `mediaforge_pgdata`: PostgreSQL data directory (`/var/lib/postgresql/data`)
-- `mediaforge_redis_data`: Redis Append-Only File (`/data`)
-- `mediaforge_mailpit_data`: Mailpit email store (`/data`)
-- `mediaforge_pgadmin_data`: pgAdmin configuration and query sessions (`/var/lib/pgadmin`)
+| Resource | MediaForge | Must not overlap |
+|---|---|---|
+| Compose project | `mediaforge` | `xpertpos` |
+| Network | `mediaforge_net` | `xpertpos_default` |
+| Volumes | `mediaforge_pgdata`, `mediaforge_redis_data`, `mediaforge_mailpit_data`, `mediaforge_pgadmin_data`, `mediaforge_api_data`, `mediaforge_api_downloads` | `xpertpos_*` |
+| Container names | `mediaforge-<service>-1` (project-scoped) | Fixed global names like `postgres` / `redis` |
 
-All volumes and containers attach exclusively to the `mediaforge_net` bridge network.
+Internal DNS still uses Compose **service** names (`postgres`, `redis`, `mailpit`).
 
----
-
-## 9. Safe Future Git Tracking
-
-- **Git-ignored Artifacts:**
-  - `deploy/.env`
-  - `deploy/backups/*` (except `deploy/backups/.gitkeep`)
-  - `*.dump`, `*.sql.gz`
-- **Committed Infrastructure:**
-  - `deploy/docker-compose.yml`
-  - `deploy/.env.example`
-  - `deploy/postgres/init/01-init-database.sh`
-  - `deploy/scripts/*.ps1`
-  - `deploy/backups/.gitkeep`
-  - `deploy/README.md`
+**Forbidden:** `docker compose down -v`, `docker volume prune`, `docker system prune` against shared Docker Desktop.
 
 ---
 
----
+## 6. Database roles
 
-## 10. FastAPI Application Service (`--profile api`)
-
-The FastAPI application service is containerized as `mediaforge-api` and runs under the optional Docker Compose profile `api`.
-
-### 10.1 Service Architecture & Security Boundaries
-- **Profile Isolation:** Default `docker compose up -d` only runs the 4 infrastructure services (`postgres`, `redis`, `mailpit`, `pgadmin`). The API is only launched when explicitly requesting `--profile api`.
-- **Non-Root Execution:** Runs inside the container under unprivileged user `mediaforge` (UID 1000).
-- **Least-Privilege Database Access:** Connects using `gid_app` on internal Docker network (`postgres:5432`), strictly denied DDL authority.
-- **Loopback Host Binding:** Bound strictly to `127.0.0.1:58000` (never LAN/0.0.0.0).
-- **Persistent Media Volumes:**
-  - `mediaforge_api_data`: Application logs and internal database state (`/app/data`).
-  - `mediaforge_api_downloads`: Media downloads and parts (`/app/downloads`).
-
-### 10.2 Lifecycle Commands
-All commands should be executed from `D:\Dev\MediaForge\deploy`:
+| Role | Purpose |
+|---|---|
+| `postgres` | Superuser / init only |
+| `gid_user` | Alembic DDL / schema owner |
+| `gid_app` | FastAPI + worker DML only |
 
 ```powershell
-# Build the API image (from repo root build context)
-docker compose --profile api build api
-
-# Start the API container in background
-docker compose --profile api up -d api
-
-# Inspect container status and health
-docker compose --profile api ps
-
-# Stream API container logs
-docker compose --profile api logs -f api
-
-# Stop and remove the API container (infrastructure services keep running)
-docker compose --profile api stop api
-docker compose --profile api rm -f api
+.\deploy\scripts\Provision-Roles.ps1
+python -m alembic upgrade head   # uses GID_MIGRATION_DATABASE_URL
+.\deploy\scripts\Seed-Database.ps1
 ```
 
-### 10.3 API Endpoints & Health Verification
-- **Swagger UI:** [http://127.0.0.1:58000/docs](http://127.0.0.1:58000/docs)
-- **OpenAPI Schema:** [http://127.0.0.1:58000/openapi.json](http://127.0.0.1:58000/openapi.json)
-- **Liveness Endpoint:** [http://127.0.0.1:58000/api/v1/health](http://127.0.0.1:58000/api/v1/health)
-- **Readiness Endpoint:** [http://127.0.0.1:58000/api/v1/health/ready](http://127.0.0.1:58000/api/v1/health/ready)
-  - Checks live database query (`SELECT 1`), FFmpeg availability, yt-dlp version, and disk space.
+---
 
-### 10.4 Authentication & Security Notice
-- The application currently operates in **personal mode** where localhost requests are automatically mapped to the default system owner tenant/user (`00000000-0000-0000-0000-000000000002`).
-- **SECURITY BLOCKER FOR SHARED/PUBLIC DEPLOYMENT:** The container must NEVER be exposed beyond `127.0.0.1` or deployed to shared hosting until STEP 02 introduces multi-tenant JWT authentication and API key verification.
+## 7. Local user / first login
+
+Seed creates (idempotent):
+
+- Tenant slug: `default`
+- Email: `system@grabitdown.local`
+- Role: owner (password unset until you set one)
+
+```powershell
+.\deploy\scripts\Set-UserPassword.ps1 -Email "system@grabitdown.local"
+```
+
+Passwords are passed via `--password-stdin` (never `--password` CLI args).
+
+Authoritative super-admin bootstrap (alternative):
+
+```powershell
+python -m api.services.manage_user bootstrap-admin --email you@example.com --tenant default --password-stdin
+```
+
+---
+
+## 8. Electron (native Windows)
+
+Not containerized for daily development.
+
+```powershell
+cd D:\Dev\MediaForge\desktop
+npm ci
+npm run dev
+```
+
+- Vite: `http://localhost:5173` (`strictPort: true` — fails if busy)
+- API: `MEDIAFORGE_API_URL` default `http://127.0.0.1:58000/api/v1`
+
+---
+
+## 9. Next.js (independent)
+
+```powershell
+cd D:\Dev\MediaForge\web
+npm ci
+npm run dev -- --port 3002
+```
+
+Uses `NEXT_PUBLIC_API_URL` / `API_INTERNAL_URL` → `http://127.0.0.1:58000/api/v1`.
+
+---
+
+## 10. Verification
+
+```powershell
+.\deploy\scripts\Verify-Dev.ps1
+.\deploy\scripts\Verify-Dev.ps1 -IncludeApi
+```
+
+---
+
+## 11. Backup / restore
+
+```powershell
+.\deploy\scripts\Backup-Postgres.ps1
+.\deploy\scripts\Restore-Postgres.ps1 -BackupFile .\backups\<file>.dump -TargetDatabase grabitdown_restore_test
+```
+
+Authoritative overwrite requires explicit flags (see script help).
+
+---
+
+## 12. Troubleshooting
+
+| Symptom | Action |
+|---|---|
+| Compose complains about `GID_*` missing | Run `Initialize-Dev.ps1` (reconciles `.env`) |
+| Port excluded by Windows | `netsh interface ipv4 show excludedportrange protocol=tcp` then change the matching `*_PORT` |
+| API readiness fails revision check | Run migrations with `gid_user` via `alembic upgrade head` |
+| `gid_app` auth fails | `Provision-Roles.ps1` (syncs password from `.env`, does not drop data) |
+| Vite port taken | Free 5173 or change `VITE_PORT` / `ELECTRON_DEV_URL` together |
+| Accidental volume delete risk | Never pass `-v` to `compose down` |

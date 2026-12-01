@@ -45,15 +45,40 @@ contextBridge.exposeInMainWorld('mediaforge', {
       downloadUrl: string;
       filename: string;
       expectedSha256?: string;
-    }): Promise<{ success: boolean; mediaUrl: string; filename: string }> =>
+    }): Promise<{ success: boolean; mediaUrl: string; filename: string; libraryPath?: string }> =>
       ipcRenderer.invoke('media:download', params),
 
     checkCache: (
       artifactId: string
-    ): Promise<{ isCached: boolean; mediaUrl?: string; sizeBytes?: number }> =>
+    ): Promise<{ isCached: boolean; mediaUrl?: string; sizeBytes?: number; filename?: string }> =>
       ipcRenderer.invoke('media:check-cache', { artifactId }),
 
     clearCache: (): Promise<boolean> => ipcRenderer.invoke('media:clear-cache'),
+
+    deleteCache: (
+      artifactId: string
+    ): Promise<{ success: boolean; removed?: string[]; error?: string }> =>
+      ipcRenderer.invoke('media:delete-cache', { artifactId }),
+
+    revealInFolder: (artifactId: string): Promise<{ success: boolean; filePath?: string; error?: string }> =>
+      ipcRenderer.invoke('media:reveal-in-folder', { artifactId }),
+
+    saveAs: (
+      artifactId: string,
+      defaultName?: string
+    ): Promise<{ success: boolean; filePath?: string; cancelled?: boolean; error?: string }> =>
+      ipcRenderer.invoke('media:save-as', { artifactId, defaultName }),
+
+    rename: (
+      artifactId: string,
+      newName: string
+    ): Promise<{ success: boolean; filename?: string; mediaUrl?: string; error?: string }> =>
+      ipcRenderer.invoke('media:rename', { artifactId, newName }),
+
+    arrangeInFolder: (
+      artifactId: string
+    ): Promise<{ success: boolean; filePath?: string; folderPath?: string; cancelled?: boolean; error?: string }> =>
+      ipcRenderer.invoke('media:arrange-in-folder', { artifactId }),
 
     onDownloadProgress: (
       callback: (data: {
@@ -75,6 +100,46 @@ contextBridge.exposeInMainWorld('mediaforge', {
   shell: {
     openExternal: (url: string): Promise<boolean> =>
       ipcRenderer.invoke('shell:open-external', url),
+  },
+
+  prefs: {
+    get: (): Promise<{
+      videoLibraryPath: string;
+      isDefaultLibraryPath: boolean;
+      defaultVideoLibraryPath: string;
+      rememberPlaybackPosition: boolean;
+    }> => ipcRenderer.invoke('prefs:get'),
+    pickVideoLibraryPath: (): Promise<{
+      success: boolean;
+      cancelled?: boolean;
+      videoLibraryPath?: string;
+    }> => ipcRenderer.invoke('prefs:pick-video-library-path'),
+    setVideoLibraryPath: (
+      videoLibraryPath: string
+    ): Promise<{ success: boolean; videoLibraryPath: string; isDefaultLibraryPath: boolean }> =>
+      ipcRenderer.invoke('prefs:set-video-library-path', videoLibraryPath),
+    revealVideoLibrary: (): Promise<{ success: boolean; videoLibraryPath: string }> =>
+      ipcRenderer.invoke('prefs:reveal-video-library'),
+    setRememberPlayback: (
+      enabled: boolean
+    ): Promise<{ success: boolean; rememberPlaybackPosition: boolean }> =>
+      ipcRenderer.invoke('prefs:set-remember-playback', enabled),
+    getPlaybackPosition: (
+      mediaKey: string
+    ): Promise<{ enabled: boolean; positionSeconds: number }> =>
+      ipcRenderer.invoke('prefs:get-playback-position', { mediaKey }),
+    setPlaybackPosition: (
+      mediaKey: string,
+      positionSeconds: number
+    ): Promise<{ success: boolean; skipped?: boolean; positionSeconds?: number; error?: string }> =>
+      ipcRenderer.invoke('prefs:set-playback-position', { mediaKey, positionSeconds }),
+  },
+
+  windowControls: {
+    setFullScreen: (enabled: boolean): Promise<{ success: boolean; isFullScreen?: boolean }> =>
+      ipcRenderer.invoke('window:set-fullscreen', enabled),
+    toggleFullScreen: (): Promise<{ success: boolean; isFullScreen?: boolean }> =>
+      ipcRenderer.invoke('window:toggle-fullscreen'),
   },
 
   // Safe backend configuration & diagnostics bridge

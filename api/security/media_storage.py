@@ -30,7 +30,7 @@ from fastapi import HTTPException
 logger = logging.getLogger(__name__)
 
 # ── Resource Limits & Quotas ──────────────────────────────────────────────────
-MAX_MEDIA_INPUT_SIZE_MB = int(os.environ.get("MEDIAFORGE_MAX_INPUT_SIZE_MB", "2048"))  # 2 GB default
+MAX_MEDIA_INPUT_SIZE_MB = int(os.environ.get("MEDIAFORGE_MAX_INPUT_SIZE_MB", "8192"))  # 8 GB default (local desktop)
 MAX_CLIP_DURATION_SECONDS = float(os.environ.get("MEDIAFORGE_MAX_CLIP_DURATION", "7200.0"))  # 2 hours
 MIN_CLIP_DURATION_SECONDS = 0.5
 MAX_MERGE_INPUTS = 20
@@ -320,6 +320,19 @@ def resolve_and_authorize_clip_source(
                             break
                     if candidate_file:
                         break
+
+            # Live engine fallback: completed download may exist on disk before DB sync.
+            if candidate_file is None:
+                try:
+                    from api.dependencies import get_app
+                    engine_job = get_app().get_job(clean_source_id, tenant_id=tenant_id)
+                    engine_path = getattr(getattr(engine_job, "result", None), "file_path", None)
+                    if engine_path:
+                        ep = Path(str(engine_path)).resolve()
+                        if ep.is_file() and ep.is_relative_to(tenant_root.resolve()):
+                            candidate_file = ep
+                except Exception:
+                    pass
 
     if candidate_file is None or not candidate_file.is_file():
         raise HTTPException(

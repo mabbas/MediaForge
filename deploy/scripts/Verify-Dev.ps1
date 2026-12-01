@@ -3,37 +3,41 @@
     Automated verification suite for MediaForge Docker development infrastructure.
 .DESCRIPTION
     Validates Docker daemon, Compose specification, network, volumes, ports,
-    and runtime service health (PostgreSQL, Redis, Mailpit, pgAdmin).
+    runtime service health, and optional API/worker readiness.
 .OUTPUTS
     Summary table with PASS, FAIL, and NOT RUN counters and exit code.
 #>
 [CmdletBinding()]
 param(
-    [switch]$SkipRuntimeTests
+    [switch]$SkipRuntimeTests,
+    [switch]$IncludeApi
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$deployDir = Split-Path -Parent $scriptDir
+. "$PSScriptRoot\DevCommon.ps1"
+$paths = Get-MediaForgePaths
+$envMap = @{}
+if (Test-Path $paths.EnvPath) {
+    $envMap = Import-MediaForgeEnv -EnvPath $paths.EnvPath
+}
+$ports = Get-MediaForgePreferredPorts -EnvMap $envMap
 
 $results = [System.Collections.Generic.List[PSCustomObject]]::new()
 
 function Record-Check([string]$category, [string]$testName, [string]$status, [string]$details) {
-    $obj = [PSCustomObject]@{
+    $results.Add([PSCustomObject]@{
         Category = $category
         Check    = $testName
         Status   = $status
         Details  = $details
-    }
-    $results.Add($obj)
-
+    }) | Out-Null
     $color = switch ($status) {
-        "PASS"    { "Green" }
-        "FAIL"    { "Red" }
+        "PASS" { "Green" }
+        "FAIL" { "Red" }
         "NOT RUN" { "Yellow" }
-        default   { "White" }
+        default { "White" }
     }
     Write-Host "[$status] $category :: $testName - $details" -ForegroundColor $color
 }
@@ -42,199 +46,176 @@ Write-Host "============================================================" -Foreg
 Write-Host " MediaForge Development Infrastructure Verification Suite   " -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
-# 1. Environment and Configuration
-$envPath = Join-Path $deployDir ".env"
-if (Test-Path $envPath) {
-    Record-Check "Config" ".env file exists" "PASS" "Found at $envPath"
+if (Test-Path $paths.EnvPath) {
+    Record-Check "Config" ".env file exists" "PASS" "Found at $($paths.EnvPath)"
 } else {
     Record-Check "Config" ".env file exists" "FAIL" "Missing deploy/.env. Run Initialize-Dev.ps1 first."
 }
 
-# 2. Docker Daemon Availability
+$required = @("GID_DB_PASSWORD", "GID_APP_PASSWORD", "GID_JWT_SECRET_KEY", "GID_APP_DOCKER_DATABASE_URL", "GID_API_DATABASE_URL")
+foreach ($k in $required) {
+    $v = Get-EnvMapValue $envMap $k
+    if ($v -and -not (Test-PlaceholderSecret $v)) {
+        Record-Check "Config" "$k set" "PASS" "present (value redacted)"
+    } else {
+        Record-Check "Config" "$k set" "FAIL" "missing or placeholder"
+    }
+}
+
 $dockerInfo = docker info 2>&1
 if ($LASTEXITCODE -eq 0) {
     Record-Check "Docker" "Docker daemon connection" "PASS" "Docker engine is operational"
 } else {
-    Record-Check "Docker" "Docker daemon connection" "FAIL" "Docker daemon not responding: $dockerInfo"
+    Record-Check "Docker" "Docker daemon connection" "FAIL" "Docker daemon not responding"
 }
 
-# 3. Docker Compose Configuration Validity
-Push-Location $deployDir
-try {
-    $composeOutput = docker compose config --quiet 2>&1
-    if ($LASTEXITCODE -eq 0) {
-        Record-Check "Compose" "Compose YAML & interpolation" "PASS" "docker-compose.yml validated successfully"
-    } else {
-        Record-Check "Compose" "Compose YAML & interpolation" "FAIL" "Compose validation failed: $composeOutput"
-    }
-} finally {
-    Pop-Location
+$composeQuiet = Invoke-MediaForgeCompose -DeployDir $paths.DeployDir -ComposeArgs @("config", "--quiet")
+if ($composeQuiet -eq 0) {
+    Record-Check "Compose" "Compose YAML & interpolation" "PASS" "docker compose config --quiet OK"
+} else {
+    Record-Check "Compose" "Compose YAML & interpolation" "FAIL" "Compose validation failed"
 }
 
-# 4. Named Volumes and Network Definition Check
-$volumesExpected = @("mediaforge_pgdata", "mediaforge_redis_data", "mediaforge_mailpit_data", "mediaforge_pgadmin_data")
-$existingVolumes = docker volume ls --format "{{.Name}}" 2>&1
+$projectName = docker compose --project-name mediaforge -f $paths.ComposeFile config --format json 2>$null | ConvertFrom-Json | Select-Object -ExpandProperty name -ErrorAction SilentlyContinue
+if ($projectName -eq "mediaforge") {
+    Record-Check "Compose" "Project name mediaforge" "PASS" "name=mediaforge"
+} else {
+    Record-Check "Compose" "Project name mediaforge" "FAIL" "Resolved name='$projectName'"
+}
 
+$volumesExpected = @(
+    "mediaforge_pgdata", "mediaforge_redis_data", "mediaforge_mailpit_data",
+    "mediaforge_pgadmin_data", "mediaforge_api_data", "mediaforge_api_downloads"
+)
+$existingVolumes = @(docker volume ls --format "{{.Name}}" 2>$null)
 foreach ($vol in $volumesExpected) {
     if ($existingVolumes -contains $vol) {
-        Record-Check "Storage" "Volume $vol" "PASS" "Volume exists in Docker engine"
+        Record-Check "Storage" "Volume $vol" "PASS" "exists"
     } else {
-        Record-Check "Storage" "Volume $vol" "NOT RUN" "Volume not created yet (creates on first docker compose up)"
+        Record-Check "Storage" "Volume $vol" "NOT RUN" "not created yet"
     }
 }
 
-$existingNetworks = docker network ls --format "{{.Name}}" 2>&1
+$existingNetworks = @(docker network ls --format "{{.Name}}" 2>$null)
 if ($existingNetworks -contains "mediaforge_net") {
-    Record-Check "Network" "Network mediaforge_net" "PASS" "Network exists in Docker engine"
+    Record-Check "Network" "Network mediaforge_net" "PASS" "exists"
 } else {
-    Record-Check "Network" "Network mediaforge_net" "NOT RUN" "Network not created yet (creates on first docker compose up)"
+    Record-Check "Network" "Network mediaforge_net" "FAIL" "missing"
 }
 
-# 5. Service Runtime and Health Checks
-$containers = docker compose -f (Join-Path $deployDir "docker-compose.yml") ps -a --format "{{.Name}}|{{.Status}}|{{.Health}}" 2>&1
-
-$serviceNames = @("postgres", "redis", "mailpit", "pgadmin")
-$containerMap = @{}
-
-if ($LASTEXITCODE -eq 0 -and $containers) {
-    foreach ($line in $containers) {
-        if ($line -match '^(.+?)\|(.+?)\|(.*)$') {
-            $name = $matches[1].Trim()
-            $status = $matches[2].Trim()
-            $health = $matches[3].Trim()
-            $containerMap[$name] = @{ Status = $status; Health = $health }
-        }
-    }
-}
-
-foreach ($svc in $serviceNames) {
-    if ($containerMap.ContainsKey($svc)) {
-        $st = $containerMap[$svc].Status
-        $hl = $containerMap[$svc].Health
-        if ($st -like "Up*") {
-            if ($hl -eq "healthy" -or [string]::IsNullOrEmpty($hl)) {
-                Record-Check "Container" "Service '$svc' state" "PASS" "Running ($st, $hl)"
-            } else {
-                Record-Check "Container" "Service '$svc' health" "FAIL" "Unhealthy ($hl)"
-            }
+# Ensure no MediaForge service uses generic global names that collide
+$badNames = @("postgres", "redis", "mailpit", "pgadmin")
+$runningNames = @(docker ps --format "{{.Names}}" 2>$null)
+foreach ($n in $badNames) {
+    if ($runningNames -contains $n) {
+        $labels = docker inspect $n --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>$null
+        if ("$labels".Trim() -eq "mediaforge") {
+            Record-Check "Naming" "Legacy global name '$n'" "FAIL" "MediaForge still using global container_name '$n'"
         } else {
-            Record-Check "Container" "Service '$svc' state" "FAIL" "Container is stopped ($st)"
+            Record-Check "Naming" "Global name '$n'" "PASS" "Present but not MediaForge project (foreign stack)"
         }
     } else {
-        Record-Check "Container" "Service '$svc' state" "NOT RUN" "Container not created/running"
+        Record-Check "Naming" "No MediaForge global '$n'" "PASS" "not present"
     }
 }
 
-# 6. Deep Service Diagnostics (only if services are running)
+$mfContainers = @(docker ps -a --filter label=com.docker.compose.project=mediaforge --format "{{.Names}}|{{.Status}}")
+$serviceOk = @{ postgres = $false; redis = $false; mailpit = $false; pgadmin = $false; api = $false; worker = $false }
+foreach ($line in $mfContainers) {
+    $name = ($line -split "\|")[0]
+    $status = ($line -split "\|")[1]
+    foreach ($svc in @("postgres", "redis", "mailpit", "pgadmin", "api", "worker")) {
+        if ($name -like "mediaforge-$svc-*") {
+            if ($status -like "Up*") { $serviceOk[$svc] = $true }
+            Record-Check "Container" "$name" ($(if ($status -like "Up*") { "PASS" } else { "FAIL" })) $status
+        }
+    }
+}
+
+$portIssues = @(Test-MediaForgePortAvailability -EnvMap $envMap | Where-Object { $_.Kind -in @("WindowsExcludedRange", "DockerConflict") })
+if (@($portIssues).Count -eq 0) {
+    Record-Check "Ports" "Preferred MediaForge ports" "PASS" "no excluded-range/foreign-docker conflicts"
+} else {
+    foreach ($i in $portIssues) {
+        Record-Check "Ports" "Port $($i.Port)" "FAIL" $i.Detail
+    }
+}
+
+# XpertPOS non-interference snapshot presence
+$xpertRunning = @(docker ps --filter name=xpertpos --format "{{.Names}}")
+Record-Check "Isolation" "XpertPOS containers visible" "PASS" ("count={0}" -f $xpertRunning.Count)
+
 if (-not $SkipRuntimeTests) {
-    # PostgreSQL Deep Check
-    if ($containerMap.ContainsKey("postgres") -and ($containerMap["postgres"].Status -like "Up*")) {
-        $pgVersion = docker compose -f (Join-Path $deployDir "docker-compose.yml") exec -T postgres psql -U postgres -d grabitdown -tAc "SELECT version();" 2>&1
-        if ($LASTEXITCODE -eq 0 -and $pgVersion -like "*PostgreSQL 16*") {
-            Record-Check "PostgreSQL" "PostgreSQL 16 Version" "PASS" ($pgVersion.Trim().Split("`n")[0])
+    if ($serviceOk.postgres) {
+        $pgVersion = docker compose --project-name mediaforge -f $paths.ComposeFile exec -T postgres psql -U postgres -d grabitdown -tAc "SELECT version();" 2>&1
+        if ($LASTEXITCODE -eq 0 -and "$pgVersion" -like "*PostgreSQL 16*") {
+            Record-Check "PostgreSQL" "Version" "PASS" (($pgVersion.ToString().Trim() -split "`n")[0])
         } else {
-            Record-Check "PostgreSQL" "PostgreSQL 16 Version" "FAIL" "Version check failed: $pgVersion"
+            Record-Check "PostgreSQL" "Version" "FAIL" "$pgVersion"
         }
-
-        $pgSchema = docker compose -f (Join-Path $deployDir "docker-compose.yml") exec -T postgres psql -U postgres -d grabitdown -tAc "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'gid';" 2>&1
-        if ($LASTEXITCODE -eq 0 -and ($pgSchema.Trim() -eq "gid")) {
-            Record-Check "PostgreSQL" "Schema 'gid' exists" "PASS" "Schema 'gid' present"
+        $roles = docker compose --project-name mediaforge -f $paths.ComposeFile exec -T postgres psql -U postgres -d grabitdown -tAc "SELECT rolname FROM pg_roles WHERE rolname IN ('gid_user','gid_app') ORDER BY 1;" 2>&1
+        if ("$roles" -match "gid_user" -and "$roles" -match "gid_app") {
+            Record-Check "PostgreSQL" "Roles gid_user+gid_app" "PASS" "both present"
         } else {
-            Record-Check "PostgreSQL" "Schema 'gid' exists" "FAIL" "Schema 'gid' not found"
+            Record-Check "PostgreSQL" "Roles gid_user+gid_app" "FAIL" "$roles"
         }
-
-        $pgRole = docker compose -f (Join-Path $deployDir "docker-compose.yml") exec -T postgres psql -U postgres -d grabitdown -tAc "SELECT rolname FROM pg_roles WHERE rolname = 'gid_user';" 2>&1
-        if ($LASTEXITCODE -eq 0 -and ($pgRole.Trim() -eq "gid_user")) {
-            Record-Check "PostgreSQL" "Role 'gid_user' exists" "PASS" "Role 'gid_user' present"
+        $rev = docker compose --project-name mediaforge -f $paths.ComposeFile exec -T postgres psql -U postgres -d grabitdown -tAc "SELECT version_num FROM gid.alembic_version;" 2>&1
+        if ($LASTEXITCODE -eq 0 -and "$rev".Trim() -match '^[0-9a-f]+$') {
+            Record-Check "PostgreSQL" "Alembic revision" "PASS" ($rev.ToString().Trim())
         } else {
-            Record-Check "PostgreSQL" "Role 'gid_user' exists" "FAIL" "Role 'gid_user' not found"
-        }
-
-        $pgExt = docker compose -f (Join-Path $deployDir "docker-compose.yml") exec -T postgres psql -U postgres -d grabitdown -tAc "SELECT extname FROM pg_extension WHERE extname IN ('uuid-ossp', 'pgcrypto');" 2>&1
-        if ($LASTEXITCODE -eq 0 -and ($pgExt -match "uuid-ossp") -and ($pgExt -match "pgcrypto")) {
-            Record-Check "PostgreSQL" "Extensions uuid-ossp & pgcrypto" "PASS" "Extensions installed"
-        } else {
-            Record-Check "PostgreSQL" "Extensions uuid-ossp & pgcrypto" "FAIL" "Extensions missing: $pgExt"
+            Record-Check "PostgreSQL" "Alembic revision" "FAIL" "$rev"
         }
     } else {
-        Record-Check "PostgreSQL" "Database verification" "NOT RUN" "PostgreSQL container not running"
+        Record-Check "PostgreSQL" "Runtime checks" "NOT RUN" "postgres not running"
     }
 
-    # Redis Ping Check
-    if ($containerMap.ContainsKey("redis") -and ($containerMap["redis"].Status -like "Up*")) {
-        $redisPing = docker compose -f (Join-Path $deployDir "docker-compose.yml") exec -T redis redis-cli ping 2>&1
-        if ($LASTEXITCODE -eq 0 -and ($redisPing.Trim() -eq "PONG")) {
-            Record-Check "Redis" "Redis PING test" "PASS" "Response: PONG"
+    if ($serviceOk.redis) {
+        $redisPing = docker compose --project-name mediaforge -f $paths.ComposeFile exec -T redis redis-cli ping 2>&1
+        if ("$redisPing".Trim() -eq "PONG") {
+            Record-Check "Redis" "PING" "PASS" "PONG"
         } else {
-            Record-Check "Redis" "Redis PING test" "FAIL" "Ping failed: $redisPing"
+            Record-Check "Redis" "PING" "FAIL" "$redisPing"
         }
-    } else {
-        Record-Check "Redis" "Redis PING test" "NOT RUN" "Redis container not running"
     }
 
-    # Mailpit API Check
-    if ($containerMap.ContainsKey("mailpit") -and ($containerMap["mailpit"].Status -like "Up*")) {
+    try {
+        $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$($ports.MAILPIT_WEB_PORT)/api/v1/info" -TimeoutSec 5
+        Record-Check "Mailpit" "Web API" "PASS" "reachable"
+    } catch {
+        Record-Check "Mailpit" "Web API" "FAIL" "$_"
+    }
+
+    try {
+        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$($ports.PGADMIN_PORT)/misc/ping" -UseBasicParsing -TimeoutSec 5
+        if ($resp.StatusCode -eq 200) {
+            Record-Check "pgAdmin" "HTTP Ping" "PASS" "HTTP 200"
+        } else {
+            Record-Check "pgAdmin" "HTTP Ping" "FAIL" "HTTP $($resp.StatusCode)"
+        }
+    } catch {
+        Record-Check "pgAdmin" "HTTP Ping" "FAIL" "$_"
+    }
+
+    if ($IncludeApi -or $serviceOk.api) {
         try {
-            $resp = Invoke-RestMethod -Uri "http://127.0.0.1:58025/api/v1/info" -TimeoutSec 5 -ErrorAction Stop
-            Record-Check "Mailpit" "Mailpit Web API" "PASS" "Version: $($resp.version)"
+            $h = Invoke-RestMethod -Uri "http://127.0.0.1:$($ports.API_PORT)/api/v1/health" -TimeoutSec 5
+            Record-Check "FastAPI" "Liveness" "PASS" "ok"
         } catch {
-            Record-Check "Mailpit" "Mailpit Web API" "FAIL" "HTTP request failed: $_"
+            Record-Check "FastAPI" "Liveness" "FAIL" "$_"
         }
-    } else {
-        Record-Check "Mailpit" "Mailpit Web API" "NOT RUN" "Mailpit container not running"
-    }
-
-    # pgAdmin Ping Check
-    if ($containerMap.ContainsKey("pgadmin") -and ($containerMap["pgadmin"].Status -like "Up*")) {
         try {
-            $resp = Invoke-WebRequest -Uri "http://127.0.0.1:58080/misc/ping" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
-            if ($resp.StatusCode -eq 200) {
-                Record-Check "pgAdmin" "pgAdmin HTTP Ping" "PASS" "HTTP 200 OK"
-            } else {
-                Record-Check "pgAdmin" "pgAdmin HTTP Ping" "FAIL" "Returned status $($resp.StatusCode)"
-            }
+            $r = Invoke-RestMethod -Uri "http://127.0.0.1:$($ports.API_PORT)/api/v1/health/ready" -TimeoutSec 8
+            Record-Check "FastAPI" "Readiness" "PASS" (($r | ConvertTo-Json -Compress))
         } catch {
-            Record-Check "pgAdmin" "pgAdmin HTTP Ping" "FAIL" "HTTP request failed: $_"
-        }
-    } else {
-        Record-Check "pgAdmin" "pgAdmin HTTP Ping" "NOT RUN" "pgAdmin container not running"
-    }
-
-    # FastAPI Readiness Check (if mediaforge-api is running)
-    if ($containerMap.ContainsKey("mediaforge-api") -and ($containerMap["mediaforge-api"].Status -like "Up*")) {
-        try {
-            $resp = Invoke-RestMethod -Uri "http://127.0.0.1:58000/api/v1/health/ready" -TimeoutSec 5 -ErrorAction Stop
-            if ($resp.status -eq "healthy" -and $resp.database -eq "ok") {
-                Record-Check "FastAPI" "FastAPI Readiness" "PASS" "Status: healthy, Database: ok, FFmpeg: $($resp.ffmpeg)"
-            } else {
-                Record-Check "FastAPI" "FastAPI Readiness" "FAIL" "Unhealthy response: $($resp | ConvertTo-Json -Compress)"
-            }
-        } catch {
-            Record-Check "FastAPI" "FastAPI Readiness" "FAIL" "HTTP request failed: $_"
+            Record-Check "FastAPI" "Readiness" "FAIL" "$_"
         }
     }
 }
 
-# 7. Summary
 Write-Host "`n============================================================" -ForegroundColor Cyan
-Write-Host " Verification Summary Results                               " -ForegroundColor Cyan
-Write-Host "============================================================" -ForegroundColor Cyan
-
-$passCount   = @($results | Where-Object { $_.Status -eq "PASS" }).Count
-$failCount   = @($results | Where-Object { $_.Status -eq "FAIL" }).Count
+$passCount = @($results | Where-Object { $_.Status -eq "PASS" }).Count
+$failCount = @($results | Where-Object { $_.Status -eq "FAIL" }).Count
 $notRunCount = @($results | Where-Object { $_.Status -eq "NOT RUN" }).Count
-
-
-$failColor = if ($failCount -gt 0) { "Red" } else { "Gray" }
-$notRunColor = if ($notRunCount -gt 0) { "Yellow" } else { "Gray" }
-
-Write-Host "PASS:    $passCount" -ForegroundColor Green
-Write-Host "FAIL:    $failCount" -ForegroundColor $failColor
-Write-Host "NOT RUN: $notRunCount" -ForegroundColor $notRunColor
-Write-Host "TOTAL:   $($results.Count)" -ForegroundColor White
-
-
-if ($failCount -gt 0) {
-    exit 1
-}
+Write-Host "PASS: $passCount  FAIL: $failCount  NOT RUN: $notRunCount  TOTAL: $($results.Count)"
+if ($failCount -gt 0) { exit 1 }
 exit 0

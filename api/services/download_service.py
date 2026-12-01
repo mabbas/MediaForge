@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -139,6 +140,8 @@ def job_to_response(job: DownloadJob) -> dict:
     progress = job.progress
     result = job.result
     req = job.request
+    file_size_bytes = result.file_size_bytes if result else None
+    file_size_human = result.file_size_human if result else None
     return {
         "job_id": job.job_id,
         "status": progress.status.value if progress else "created",
@@ -158,4 +161,45 @@ def job_to_response(job: DownloadJob) -> dict:
         ),
         "error_message": result.error_message if result else None,
         "file_path": result.file_path if result else None,
+        "file_size_bytes": file_size_bytes,
+        "file_size_human": file_size_human,
+        "duration": getattr(result, "duration_seconds", None) if result else None,
+    }
+
+
+def db_job_to_response(row: DownloadJobDB) -> dict:
+    """Map persisted DownloadJobDB to the same shape as job_to_response.
+
+    Used when the in-memory engine was reset (API restart) so completed
+    downloads still appear in Media Library / clip pickers.
+    """
+    size = row.file_size_bytes
+    human = None
+    if isinstance(size, int) and size > 0:
+        if size >= 1024**3:
+            human = f"{size / (1024**3):.2f} GB"
+        elif size >= 1024**2:
+            human = f"{size / (1024**2):.1f} MB"
+        elif size >= 1024:
+            human = f"{size / 1024:.0f} KB"
+        else:
+            human = f"{size} B"
+    return {
+        "job_id": row.id,
+        "id": row.id,
+        "status": row.status or "created",
+        "url": row.url or "",
+        "progress_percent": float(row.progress_percent or 0.0),
+        "priority": row.priority or "normal",
+        "speed_human": None,
+        "eta_human": None,
+        "title": row.title,
+        "media_type": row.media_type,
+        "quality": row.quality,
+        "error_message": row.error_message,
+        "file_path": row.file_path,
+        "file_size_bytes": size,
+        "file_size_human": human,
+        "duration": row.duration_seconds,
+        "filename": Path(row.file_path).name if row.file_path else None,
     }

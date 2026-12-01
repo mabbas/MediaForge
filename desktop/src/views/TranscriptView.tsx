@@ -109,31 +109,28 @@ export const TranscriptView: React.FC = () => {
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      {/* Header */}
-      <div>
-        <h2 className="text-xl font-bold text-white flex items-center space-x-2">
-          <FileText className="w-5 h-5 text-teal-400" />
-          <span>Video Subtitles & Transcripts</span>
+    <div className="max-w-4xl mx-auto space-y-5">
+      <div className="mf-panel-pad">
+        <h2 className="font-display text-lg font-bold text-ink-900 flex items-center gap-2">
+          <FileText className="w-5 h-5 text-brand-600" />
+          Video subtitles & transcripts
         </h2>
-        <p className="text-xs text-slate-400 mt-1">
+        <p className="text-sm text-ink-500 mt-1">
           Extract, romanize, and export subtitles and captions directly from video sources.
         </p>
       </div>
 
-      {/* AI Whisper Capability Notice */}
-      <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 flex items-start space-x-3 text-xs text-slate-400">
-        <Sparkles className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
+      <div className="mf-panel-pad flex items-start gap-3 text-sm text-ink-600">
+        <Sparkles className="w-4 h-4 text-brand-600 shrink-0 mt-0.5" />
         <div>
-          <span className="font-semibold text-slate-200">Subtitle Extraction Engine: </span>
+          <span className="font-semibold text-ink-800">Subtitle extraction engine: </span>
           Currently extracting official and auto-generated captions via server-side yt-dlp. Deep neural Whisper AI
           speech-to-text is scheduled for server integration in an upcoming backend milestone.
         </div>
       </div>
 
-      {/* Error Alert */}
       {errorMessage && (
-        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start space-x-3 text-rose-400 text-xs">
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-100 flex items-start gap-3 text-rose-700 text-sm">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <div>
             <span className="font-semibold">Error: </span>
@@ -142,46 +139,39 @@ export const TranscriptView: React.FC = () => {
         </div>
       )}
 
-      {/* Extraction Form */}
-      <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-5 space-y-4">
-        <div className="flex items-center space-x-2 text-slate-200 font-semibold text-sm">
-          <Languages className="w-4 h-4 text-teal-400" />
-          <span>Extract Subtitles</span>
+      <div className="mf-panel-pad space-y-4">
+        <div className="flex items-center gap-2 text-ink-900 font-semibold text-sm">
+          <Languages className="w-4 h-4 text-brand-600" />
+          <span>Extract subtitles</span>
         </div>
 
         <form onSubmit={handleExtract} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-              Source Video URL
-            </label>
-            <div className="flex items-center space-x-2">
+            <label className="mf-label">Source video URL</label>
+            <div className="flex items-center gap-2">
               <input
                 type="url"
                 required
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="https://www.youtube.com/watch?v=..."
-                className="flex-1 px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-teal-500 font-mono transition-colors"
+                className="mf-input flex-1 font-mono text-[13px]"
               />
               <button
                 type="button"
                 onClick={handleFetchLanguages}
                 disabled={isFetchingLanguages || !url.trim()}
-                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-medium border border-slate-700 transition-colors shrink-0"
+                className="mf-btn-secondary shrink-0"
               >
-                {isFetchingLanguages ? 'Scanning...' : 'Detect Languages'}
+                {isFetchingLanguages ? 'Scanning…' : 'Detect languages'}
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
-              <label className="block font-semibold text-slate-300 mb-1">Language</label>
-              <select
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-teal-500"
-              >
+              <label className="mf-label">Language</label>
+              <select value={language} onChange={(e) => setLanguage(e.target.value)} className="mf-select text-sm">
                 {availableLanguages.map((lang) => (
                   <option key={lang} value={lang}>
                     {lang.toUpperCase()}
@@ -191,12 +181,8 @@ export const TranscriptView: React.FC = () => {
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-300 mb-1">Format</label>
-              <select
-                value={format}
-                onChange={(e) => setFormat(e.target.value as any)}
-                className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-teal-500"
-              >
+              <label className="mf-label">Format</label>
+              <select value={format} onChange={(e) => setFormat(e.target.value as any)} className="mf-select text-sm">
                 <option value="srt">SubRip (.srt)</option>
                 <option value="vtt">WebVTT (.vtt)</option>
                 <option value="txt">Plain Text (.txt)</option>
@@ -205,12 +191,8 @@ export const TranscriptView: React.FC = () => {
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-300 mb-1">Script / Romanization</label>
-              <select
-                value={script}
-                onChange={(e) => setScript(e.target.value as any)}
-                className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-teal-500"
-              >
+              <label className="mf-label">Script / romanization</label>
+              <select value={script} onChange={(e) => setScript(e.target.value as any)} className="mf-select text-sm">
                 <option value="default">Default Script</option>
                 <option value="roman">Romanized / Latin</option>
                 <option value="native">Native Alphabet</option>
@@ -218,90 +200,74 @@ export const TranscriptView: React.FC = () => {
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={isExtracting}
-            className="px-4 py-2 bg-teal-500 hover:bg-teal-600 disabled:opacity-50 text-slate-950 font-semibold rounded-lg text-xs flex items-center space-x-2 transition-colors shadow-md shadow-teal-500/20"
-          >
+          <button type="submit" disabled={isExtracting} className="mf-btn-primary">
             {isExtracting ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Extracting Transcript...</span>
+                <span>Extracting transcript…</span>
               </>
             ) : (
               <>
                 <FileText className="w-3.5 h-3.5" />
-                <span>Extract Transcript</span>
+                <span>Extract transcript</span>
               </>
             )}
           </button>
         </form>
       </div>
 
-      {/* Extracted Content Viewer */}
       {extractedContent && (
-        <div className="bg-slate-950/60 border border-slate-800 rounded-xl overflow-hidden shadow-sm space-y-0">
-          <div className="px-5 py-3 border-b border-slate-800 bg-slate-900/60 flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
-              Transcript Output ({format.toUpperCase()})
+        <div className="mf-panel overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-ink-100 bg-ink-50/70 flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-[0.08em] text-ink-600">
+              Transcript output ({format.toUpperCase()})
             </span>
-            <div className="flex items-center space-x-2">
-              <button
-                onClick={handleCopy}
-                className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-xs transition-colors"
-              >
-                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+            <div className="flex items-center gap-2">
+              <button onClick={handleCopy} className="mf-chip border-ink-200 bg-white text-ink-700">
+                {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                 <span>{copied ? 'Copied!' : 'Copy'}</span>
               </button>
-              <button
-                onClick={handleDownloadFile}
-                className="inline-flex items-center space-x-1 px-2.5 py-1 bg-teal-500/15 hover:bg-teal-500/25 text-teal-400 rounded text-xs transition-colors"
-              >
+              <button onClick={handleDownloadFile} className="mf-chip border-brand-200 bg-brand-50 text-brand-700">
                 <Download className="w-3 h-3" />
-                <span>Export File</span>
+                Export file
               </button>
             </div>
           </div>
-          <div className="p-4 bg-slate-950 max-h-96 overflow-y-auto">
-            <pre className="text-xs text-slate-300 font-mono whitespace-pre-wrap select-text leading-relaxed">
+          <div className="p-4 bg-ink-50 max-h-96 overflow-y-auto">
+            <pre className="text-xs text-ink-700 font-mono whitespace-pre-wrap select-text leading-relaxed">
               {extractedContent}
             </pre>
           </div>
         </div>
       )}
 
-      {/* Transcript History */}
-      <div className="bg-slate-950/60 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
-        <div className="px-5 py-3 border-b border-slate-800 bg-slate-900/60 flex items-center justify-between">
-          <h3 className="text-xs font-semibold text-slate-200 uppercase tracking-wider">Transcript History</h3>
-          <button
-            onClick={fetchHistory}
-            className="p-1 rounded text-slate-400 hover:text-white"
-            title="Refresh History"
-          >
+      <div className="mf-panel overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-ink-100 bg-ink-50/70 flex items-center justify-between">
+          <h3 className="text-xs font-bold uppercase tracking-[0.08em] text-ink-600">Transcript history</h3>
+          <button onClick={fetchHistory} className="mf-btn-ghost p-1.5" title="Refresh History">
             <RefreshCw className="w-3 h-3" />
           </button>
         </div>
 
         {transcriptsHistory.length === 0 ? (
-          <div className="text-center py-8 text-slate-500 text-xs">
+          <div className="text-center py-8 text-ink-400 text-sm">
             No saved transcripts found for this account.
           </div>
         ) : (
-          <div className="divide-y divide-slate-800/60">
+          <div className="divide-y divide-ink-100">
             {transcriptsHistory.map((t) => (
-              <div key={t.id} className="px-4 py-3 flex items-center justify-between hover:bg-slate-800/20 text-xs">
+              <div key={t.id} className="px-4 py-3 flex items-center justify-between hover:bg-ink-50/80 text-sm">
                 <div>
-                  <div className="font-mono text-slate-300">{t.url}</div>
-                  <div className="text-[10px] text-slate-500 flex items-center space-x-2 mt-0.5">
-                    <span className="uppercase font-semibold text-teal-400">{t.language}</span>
+                  <div className="font-mono text-ink-800">{t.url}</div>
+                  <div className="text-[11px] text-ink-500 flex items-center gap-2 mt-0.5">
+                    <span className="uppercase font-semibold text-brand-700">{t.language}</span>
                     <span>•</span>
                     <span>{t.format.toUpperCase()}</span>
                     <span>•</span>
                     <span>{t.word_count} words</span>
                   </div>
                 </div>
-                <div className="text-slate-500 text-[10px] font-mono">
+                <div className="text-ink-400 text-[11px] font-mono">
                   {t.created_at ? new Date(t.created_at).toLocaleDateString() : ''}
                 </div>
               </div>

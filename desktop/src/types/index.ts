@@ -53,6 +53,7 @@ export interface DownloadJob {
   progress: number;
   format?: string;
   filename?: string;
+  file_path?: string;
   file_size?: number;
   file_size_human?: string;
   duration?: number;
@@ -241,18 +242,64 @@ declare global {
           filename: string;
           tenantId?: string;
           expectedSha256?: string;
-        }) => Promise<{ success: boolean; mediaUrl: string; filename: string }>;
+        }) => Promise<{ success: boolean; mediaUrl: string; filename: string; libraryPath?: string }>;
         checkCache: (
           artifactId: string,
           tenantId?: string
-        ) => Promise<{ isCached: boolean; mediaUrl?: string; sizeBytes?: number }>;
+        ) => Promise<{ isCached: boolean; mediaUrl?: string; sizeBytes?: number; filename?: string }>;
         clearCache: () => Promise<boolean>;
+        deleteCache: (
+          artifactId: string
+        ) => Promise<{ success: boolean; removed?: string[]; error?: string }>;
+        revealInFolder: (artifactId: string) => Promise<{ success: boolean; filePath?: string; error?: string }>;
+        saveAs: (
+          artifactId: string,
+          defaultName?: string
+        ) => Promise<{ success: boolean; filePath?: string; cancelled?: boolean; error?: string }>;
+        rename: (
+          artifactId: string,
+          newName: string
+        ) => Promise<{ success: boolean; filename?: string; mediaUrl?: string; error?: string }>;
+        arrangeInFolder: (
+          artifactId: string
+        ) => Promise<{ success: boolean; filePath?: string; folderPath?: string; cancelled?: boolean; error?: string }>;
         onDownloadProgress: (
           callback: (data: { artifactId: string; percent: number; bytesReceived: number; totalBytes: number }) => void
         ) => () => void;
       };
       shell: {
         openExternal: (url: string) => Promise<boolean>;
+      };
+      prefs: {
+        get: () => Promise<{
+          videoLibraryPath: string;
+          isDefaultLibraryPath: boolean;
+          defaultVideoLibraryPath: string;
+          rememberPlaybackPosition: boolean;
+        }>;
+        pickVideoLibraryPath: () => Promise<{
+          success: boolean;
+          cancelled?: boolean;
+          videoLibraryPath?: string;
+        }>;
+        setVideoLibraryPath: (
+          videoLibraryPath: string
+        ) => Promise<{ success: boolean; videoLibraryPath: string; isDefaultLibraryPath: boolean }>;
+        revealVideoLibrary: () => Promise<{ success: boolean; videoLibraryPath: string }>;
+        setRememberPlayback: (
+          enabled: boolean
+        ) => Promise<{ success: boolean; rememberPlaybackPosition: boolean }>;
+        getPlaybackPosition: (
+          mediaKey: string
+        ) => Promise<{ enabled: boolean; positionSeconds: number }>;
+        setPlaybackPosition: (
+          mediaKey: string,
+          positionSeconds: number
+        ) => Promise<{ success: boolean; skipped?: boolean; positionSeconds?: number; error?: string }>;
+      };
+      windowControls: {
+        setFullScreen: (enabled: boolean) => Promise<{ success: boolean; isFullScreen?: boolean }>;
+        toggleFullScreen: () => Promise<{ success: boolean; isFullScreen?: boolean }>;
       };
       backend: {
         getConfig: () => Promise<{ url: string; isLoopback: boolean; isHttps: boolean }>;

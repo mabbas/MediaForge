@@ -1,500 +1,394 @@
-# MediaForge / GrabItDown — Architecture & Capabilities Report
+# MediaForge / GrabItDown — Enterprise Architecture Brief
 
-**Prepared for:** Technical architect review  
+**Audience:** Enterprise architect planning functional enhancements  
 **Repository:** `d:\Dev\MediaForge`  
-**Product version:** 0.1.0  
-**Date:** June 13, 2026
+**Observed git HEAD:** `a1bf1e8` on `main` (`chore(release): secure admin bootstrap and finalize private staging preflight`)  
+**Python package:** `grabitdown` **0.1.0** (`src/__init__.py`)  
+**Proposed staging label in release notes:** `v0.4.0-staging.1` (that note’s recorded target commit is `f43ae56`, which is no longer HEAD)  
+**As-of date:** 15 November 2026  
+**Evidence:** Current source, Alembic scripts, deploy compose, and `docs/architecture/`. This brief reconciles those sources. Where a design document disagrees with code, the code is the authority and the drift is called out.
+
+Share this file. The detailed design set lives under `docs/architecture/` and should be read after this brief, not instead of it.
 
 ---
 
-## 1. Executive Summary
+## 1. Executive summary
 
-**MediaForge** is the workspace name; the product is branded **GrabItDown** (`grabitdown` on PyPI-style packaging, CLI aliases `gid` / `grabitdown`). It is a **production-oriented media downloader platform** that downloads video and audio from YouTube and other sites (via yt-dlp), with playlist/batch support, transcript extraction, resumable downloads, clip cutting/merging, and tier-based feature gating.
+MediaForge is a **multi-tenant media acquisition and processing platform**. A customer submits a remote media URL or an already stored file. The platform downloads video or audio, keeps a tenant-scoped copy, can cut and merge clips, can pull YouTube captions, and records commercial usage against a subscription. Operators administer plans, trials, entitlements, and quota rollout from an admin console.
 
-The system is designed as a **multi-surface product**:
+The runtime is a **modular monolith**: one FastAPI application, one PostgreSQL 16 schema (`gid`), one Redis 7 instance, and a separate media-worker process built from the same API image. There is no payment gateway. Public commercial release and hosted VPS deployment are explicitly not authorized in the current private-staging gate.
 
-| Surface | Role |
-|---------|------|
-| **Core engine** (`src/`) | Download orchestration, providers, resume, feature gates |
-| **REST API** (`api/`) | FastAPI HTTP/WebSocket layer, persistence, multi-tenant schema |
-| **CLI** (`src/cli/`) | Rich terminal interface for power users and automation |
-| **Desktop app** (`desktop/`) | Native window (pywebview) with embedded API server |
-| **Web UI** (`web/`) | Next.js frontend (partially implemented) |
+Three facts dominate any enhancement plan:
 
-Current operational mode is **"personal mode"** — all API endpoints are accessible without authentication, with the highest tier (`platinum`) enabled by default. Multi-tenant auth, API keys, and tier enforcement are **schema-ready but not yet enforced**.
+1. **Two execution planes.** Downloads still run inside the API process on a thread pool (`GrabItDown` / yt-dlp). Clip and merge jobs are durable PostgreSQL work items claimed by `api/workers/media_worker.py` with `SELECT … FOR UPDATE SKIP LOCKED`.
+2. **Two commercial catalogs.** `config/feature_flags.yaml` still describes Basic / Pro / Platinum in personal mode. The authoritative commercial model is now `gid.commercial_plans`, entitlements, subscriptions, reservations, and an enforcement flag that defaults to `disabled`.
+3. **Two desktop stacks and an unfinished customer web app.** Electron 44 is the product desktop client. A legacy Python `pywebview` desktop remains in `desktop/*.py`. Next.js is the admin and staging web tier; its customer home still redirects to `/downloads`, and that page does not exist.
+
+Package version `0.1.0`, app name `GrabItDown`, repository name MediaForge, and staging label `v0.4.0-staging.1` are not aligned. Pick one customer-facing name and one version scheme before the next functional release.
 
 ---
 
-## 2. High-Level Architecture
+## 2. Domain
 
-```mermaid
-flowchart TB
-    subgraph clients [Client Surfaces]
-        CLI[CLI - gid/grabitdown]
-        WEB[Next.js Web UI]
-        DESK[Desktop App - pywebview]
-        EXT[External API Consumers]
-    end
+### 2.1 Business capability
 
-    subgraph api [API Layer - FastAPI]
-        ROUTERS[REST Routers /api/v1]
-        WS[WebSocket /ws/progress]
-        MW[Middleware - CORS, Rate Limit, Logging]
-        DEPS[Dependency Injection - GrabItDown singleton]
-    end
+The platform acquires media the tenant is allowed to access, stores it on a tenant-scoped filesystem, processes it offline, and accounts for consumption. It is not a public streaming service, a CDN, or a billing processor.
 
-    subgraph core [Core Engine - src/]
-        FACADE[GrabItDown Facade]
-        ENGINE[DownloadEngine]
-        QUEUE[DownloadQueue]
-        REG[ProviderRegistry]
-        GATE[FeatureGate + UsageTracker]
-        RESUME[RecoveryManager / PartFiles]
-    end
+Customer jobs:
 
-    subgraph providers [Providers]
-        YT[YouTubeProvider - yt-dlp]
-        GEN[GenericProvider - yt-dlp fallback]
-    end
+1. Register, verify email, sign in, rotate sessions, and call the API with a scoped key.
+2. Resolve a URL to provider metadata and download video or audio, including batch and playlist.
+3. Pause, resume, cancel, and watch download progress.
+4. Cut a time range from a stored file and merge clips. These return `202` and a durable job id.
+5. Extract YouTube captions. AI transcription (Whisper) is modeled and not the live path.
+6. Browse artifacts and history inside the tenant boundary.
+7. Consume a trial or a plan. Limits can be measured, shadowed, or enforced per tenant.
 
-    subgraph persistence [Persistence]
-        PG[(PostgreSQL - gid schema)]
-        SQLITE[(SQLite - tests)]
-        FS[Local Filesystem - downloads/.part]
-    end
+Operator jobs:
 
-    CLI --> FACADE
-    WEB --> ROUTERS
-    DESK --> ROUTERS
-    EXT --> ROUTERS
-    DESK -->|embedded| api
+1. Author draft plans, publish immutable versions, retire old versions.
+2. Assign subscriptions, overrides, and scheduled transitions.
+3. Set the default trial length (0–365 days, stored in `gid.app_settings`).
+4. Choose quota rollout: `disabled`, `shadow`, or `enforce` for an allowlist.
+5. Audit commercial actions.
 
-    ROUTERS --> DEPS --> FACADE
-    WS --> DEPS
-    FACADE --> ENGINE
-    FACADE --> GATE
-    FACADE --> RESUME
-    ENGINE --> QUEUE
-    ENGINE --> REG
-    REG --> YT
-    REG --> GEN
+### 2.2 Bounded contexts
 
-    ROUTERS --> PG
-    ENGINE -->|EngineDatabaseSync| PG
-    ENGINE --> FS
-    YT -->|ffmpeg merge| FS
-```
+| Context | Owns | Does not own |
+|---------|------|----------------|
+| Identity | Register, verify, login, refresh, logout, password reset, sessions, API keys | Plan prices |
+| Tenancy | Tenant, role, server-derived `tenant_id` | Client-supplied tenant headers |
+| Acquisition | URL policy, yt-dlp download, in-process queue, progress | Durable clip queue |
+| Media processing | Clip, merge, FFmpeg, `gid.media_work_items` | Download thread pool |
+| Artifacts | Lifecycle, checksum, tenant path, retention | Bytes in PostgreSQL |
+| Transcription | YouTube captions, romanization | Whisper runtime |
+| Commercial control | Plans, entitlements, subscriptions, reservations, audit | Card charges |
+| Usage ledger | Append-only `gid.usage_events`, idempotency keys | The legacy in-memory `UsageTracker` |
+| Experience | Electron renderer, Next.js admin, CLI | A finished customer website |
 
-**Request flow (typical download):**
+`tenant_id` comes from the verified JWT or API key. Routers must not trust `X-User-ID`, `X-Tenant-ID`, or `X-User-Role`.
 
-1. Client submits URL via CLI, API, or desktop dashboard.
-2. FastAPI resolves `CurrentUser` (currently a stub "system" user at platinum tier).
-3. `GrabItDown.download()` checks feature gate + disk space, resolves provider from URL.
-4. `DownloadEngine` queues the job, runs it in a thread pool, tracks progress.
-5. `EngineDatabaseSync` writes progress/status to PostgreSQL (throttled ~2s).
-6. Completed files land in configured output directory; job metadata persists in DB.
+### 2.3 Commercial posture (do not treat YAML prices as the offer)
+
+`docs/architecture/COMMERCIAL_PLANS_AND_ENTITLEMENTS.md` is the commercial source of truth:
+
+- Plans live in `gid.commercial_plans` with status `draft`, `active`, or `retired`. Published versions are immutable. New prices are new versions.
+- Seeded Creator ($19) and Pro ($49) prices were retired as unapproved. Replacement v2 plans are drafts at `price_cents = 0` with `pricing_status: unapproved_pending_commercial_review`.
+- Historical paid-tier tenants were moved to subscription status `legacy_active` with `pending_commercial_review` and `verified_payment: false`. They keep technical access during the advisory phase.
+- Free-tier tenants stay `active`.
+- Default trial is 14 days, stored as `commercial:default_trial_days`. Changing it affects future registrations only.
+- Quota enforcement in `gid.app_settings` (`commercial:enforcement`) defaults to `mode: disabled` and an empty allowlist. `shadow` logs what would have blocked. `enforce` blocks only allowlisted tenants. `legacy_active` tenants stay unrestricted even if allowlisted.
+- There is no Stripe, Paddle, or LemonSqueezy integration. Do not add one until a plan version is commercially approved.
+
+`config/feature_flags.yaml` still says `mode: personal` and `personal_mode_tier: platinum`, with Basic / Pro / Platinum monthly prices. That file is the **legacy engine gate**. It is not the subscription catalog. An enhancement that edits only the YAML will not change tenant entitlements, and an enhancement that edits only the database will not change `FeatureGate` checks inside `src/grabitdown.py`.
 
 ---
 
-## 3. Technology Stack
-
-### Backend (Python 3.11+)
-
-| Category | Technology |
-|----------|------------|
-| **Framework** | FastAPI 0.115+, Uvicorn |
-| **Validation / config** | Pydantic v2, pydantic-settings, PyYAML |
-| **Database ORM** | SQLAlchemy 2.0 (async) |
-| **DB drivers** | asyncpg (PostgreSQL), aiosqlite (tests) |
-| **Migrations** | Alembic (configured; no version files in repo yet) |
-| **Media extraction** | **yt-dlp** (YouTube + 1000+ sites via generic provider) |
-| **Post-processing** | **FFmpeg/ffprobe** (merge, clip extract, merge) |
-| **CLI** | Click + Rich |
-| **Real-time** | WebSockets (progress channel scaffolded) |
-| **Dev tooling** | pytest, pytest-asyncio, ruff, mypy |
-
-### Frontend (Web)
-
-| Category | Technology |
-|----------|------------|
-| **Framework** | Next.js 14.2, React 18 |
-| **Language** | TypeScript 5 |
-| **Styling** | Tailwind CSS 3.4 |
-| **State** | Zustand |
-| **UI** | Custom shadcn-style components, Lucide icons, Sonner toasts |
-| **Testing** | Vitest, Testing Library |
-
-### Desktop
-
-| Category | Technology |
-|----------|------------|
-| **Shell** | pywebview 4+ (optional extra) |
-| **Runtime** | Embedded FastAPI server in background thread |
-| **OS integration** | System tray, hotkeys, clipboard monitor, native dialogs, autostart, crash handler, update checker |
-| **Packaging** | PyInstaller (`build/build.py`) |
-
-### Infrastructure
-
-| Component | Technology |
-|-----------|------------|
-| **Database** | PostgreSQL 16 (Docker) |
-| **Cache (provisioned)** | Redis 7 (Docker — present in compose, not wired in app code yet) |
-| **Containerization** | Docker Compose (`docker/docker-compose.dev.yml`) |
-
----
-
-## 4. Core Capabilities
-
-### 4.1 Media Download
-
-- **Single URL download** — video or audio, quality selection (360p–2160p, best/worst).
-- **Batch download** — multiple URLs in one request.
-- **Playlist download** — YouTube playlists with configurable concurrency; sanitized folder naming.
-- **Format selection** — list available formats per URL (`/resolve`, CLI `formats`).
-- **Metadata extraction** — title, duration, thumbnails, channel info without downloading.
-- **Provider auto-detection** — registry picks YouTube vs generic fallback by URL domain.
-
-### 4.2 Transcripts
-
-- **YouTube closed captions** — multi-language, multiple output formats (SRT, VTT, TXT, JSON).
-- **Script variants** — roman vs native script support (e.g. Hindi/Urdu).
-- **Whisper fallback** — configured in tiers (model size varies by tier); not fully tier-gated in all paths yet.
-- **Persistence** — transcripts stored in DB with pagination API.
-
-### 4.3 Clip Processing
-
-- **Clip extraction** — trim video/audio via FFmpeg (`/clips/extract`), fast (keyframe) or precise (re-encode) modes.
-- **Clip merge** — combine multiple clips (`/clips/merge`).
-- **Validation endpoint** — pre-check clip parameters before extraction.
-
-### 4.4 Download Reliability
-
-- **Resumable downloads** — `.part` files with metadata and progress checkpoints.
-- **Integrity checking** — validates partial files before resume.
-- **Network monitoring** — detects disconnect/reconnect; optional auto-resume.
-- **Retry handler** — exponential backoff, configurable max attempts.
-- **State persistence** — saves queued/active jobs on shutdown for recovery.
-- **Disk space guard** — blocks downloads when free space below threshold.
-- **Bandwidth throttling** — per-download and global limits (tier-gated).
-
-### 4.5 Queue & Job Control
-
-- Priority queue (high / normal / low).
-- Pause / resume / cancel individual jobs or entire queue.
-- Deferred start (`start=false`) — queue without immediately downloading.
-- Concurrent download limit (configurable, tier-capped).
-- Real-time progress tracking (percent, speed, ETA, bytes).
-
-### 4.6 Feature Gating & Usage Limits
-
-Tier definitions in `config/feature_flags.yaml`:
-
-| Tier | Price | Highlights |
-|------|-------|------------|
-| **Basic** | Free | 720p, 5/day, YouTube only, 1 concurrent, 7-day history |
-| **Pro** | $9/mo | 1080p, playlists (50), batch (20), 3 concurrent, Whisper small, 30-day history |
-| **Platinum** | $24/mo | 4K, unlimited playlists/batch, 5 concurrent, 8 connections, all providers, priority queue |
-
-Currently running in **personal mode** with platinum tier for all requests.
-
-### 4.7 Multi-Tenancy (Schema Ready)
-
-Database models exist for:
-
-- **Tenants** — organizations with tier assignment
-- **Users** — email, role, tier override, tenant membership
-- **API keys** — hashed keys with permissions and rate limits
-- **Download jobs, transcripts, usage tracking** — all tenant-scoped
-
-Auth dependency (`CurrentUser`) is a **skeleton** returning a default system user. JWT/API-key enforcement is planned but not active.
-
----
-
-## 5. Component Breakdown
-
-### 5.1 Core Engine (`src/`)
+## 3. Logical architecture
 
 ```
-src/
-├── grabitdown.py          # Public facade — wires all subsystems
-├── config.py              # YAML + env-based settings (GID_* prefix)
-├── core/
-│   ├── base_provider.py   # Abstract provider contract
-│   ├── provider_registry.py
-│   └── provider_factory.py
-├── download/
-│   ├── download_engine.py # Thread-pool orchestrator
-│   ├── queue_manager.py
-│   ├── progress_tracker.py
-│   ├── chunk_manager.py
-│   ├── bandwidth_throttle.py
-│   ├── disk_monitor.py
-│   └── state_persistence.py
-├── providers/
-│   ├── youtube/           # YouTubeProvider + playlist helper
-│   └── generic/           # yt-dlp catch-all for other sites
-├── resume/
-│   ├── recovery_manager.py
-│   ├── part_file_manager.py
-│   ├── integrity_checker.py
-│   ├── network_monitor.py
-│   └── retry_handler.py
-├── features/
-│   ├── feature_flags.py
-│   ├── feature_gate.py
-│   └── usage_tracker.py
-├── clip/
-│   ├── extractor.py       # FFmpeg clip cutting
-│   └── merger.py          # FFmpeg clip merging
-├── models/                # Pydantic domain models + enums
-└── cli/                   # Full CLI (download, playlist, batch, transcript, etc.)
+Electron 44 (loopback API)          Next.js 15 (admin + staging web)
+CLI (gid / grabitdown)              Legacy pywebview desktop (python -m desktop)
+        |                                    |
+        +------------------+-----------------+
+                           |
+                    Caddy 2 (staging only, loopback ports)
+                           |
+                    FastAPI  /api/v1
+                    JWT or X-API-Key, SSRF guard, Redis rate limit
+                           |
+          +----------------+------------------+
+          |                                   |
+   In-process download plane            Durable media plane
+   GrabItDown facade                    POST /jobs/clips, /jobs/merges
+   ThreadPoolExecutor + memory queue    INSERT gid.media_work_items
+   yt-dlp + FFmpeg merge                Redis wake channel media_jobs:new
+   ProgressBridge -> WebSocket          python -m api.workers.media_worker
+          |                                   |
+          +---------------- PostgreSQL schema gid
+          |                 Redis 7 (limits, wakeups, cancel)
+          +---------------- Tenant filesystem (/mediaforge/downloads/<tenant_id>/...)
 ```
 
-**Design pattern:** Provider plugin architecture — new sites implement `BaseMediaProvider` and register in the factory. Generic provider acts as fallback for any HTTP URL yt-dlp supports.
+### 3.1 Download path
 
-### 5.2 API Layer (`api/`)
+1. Authenticated client calls `POST /api/v1/downloads` (or batch / playlist).
+2. Admission may reserve commercial capacity when enforcement applies. With the default flag, admission is advisory.
+3. `GrabItDown` checks the legacy feature gate, disk space, and the in-memory daily counter, then submits to `DownloadEngine`.
+4. A daemon thread feeds a `ThreadPoolExecutor` (`max_concurrent_downloads`, default 3).
+5. `ProviderRegistry` selects YouTube or the generic yt-dlp provider. Egress is wrapped by `install_yt_dlp_egress_guard()` so loopback, RFC 1918, link-local, and cloud-metadata addresses are refused.
+6. `EngineDatabaseSync` writes job progress and, on a successful file, a usage event keyed `download:{job_id}`.
+7. `ProgressBridge` pushes progress only to WebSocket subscribers in the same tenant.
 
-```
-api/
-├── main.py                # FastAPI app, lifespan, middleware, router mounting
-├── config.py              # GID_API_* settings
-├── dependencies.py        # GrabItDown singleton, auth skeleton
-├── routers/               # 13 router modules
-├── services/
-│   ├── download_service.py
-│   ├── engine_sync.py     # Engine → DB sync
-│   ├── progress_bridge.py # Engine → WebSocket (scaffold)
-│   └── seed.py            # Default tenant/user seeding
-├── database/
-│   ├── models.py          # SQLAlchemy ORM (7 tables)
-│   └── connection.py      # Async session factory
-├── middleware/            # Error handler, rate limiter, request logger
-└── schemas/               # Pydantic request/response models
-```
+This plane dies with the API process. Queue state is process-local. PostgreSQL holds the lagged job row and the ledger event.
 
-**API prefix:** `/api/v1`  
-**Docs:** Swagger at `/docs`, ReDoc at `/redoc`
+### 3.2 Clip and merge path
 
-### 5.3 Desktop App (`desktop/`)
+1. Client receives `202 Accepted` and polls `GET /api/v1/jobs/{job_id}`.
+2. The work item is committed to `gid.media_work_items` before any worker sees it.
+3. Redis `media_jobs:new` wakes idle workers. If Redis is down, workers poll every 3 seconds.
+4. A worker claims one row with `SELECT … FOR UPDATE SKIP LOCKED`, holds a 30-second lease, and heartbeats on the database clock.
+5. FFmpeg runs in its own process group. Cancel publishes `media_jobs:cancel` and the worker sends `SIGTERM`, then `SIGKILL`.
+6. Success finalizes the artifact, checksum, and usage event in one transaction (`clip:{artifact_id}` or `merge:{artifact_id}`), and only if the worker still owns the lease and the attempt count.
+7. Failure and cancellation record zero successful usage.
 
-Runs as `python -m desktop`:
+Cluster-wide FFmpeg concurrency is the sum of per-process semaphores (`GID_WORKER_CONCURRENCY`, default 2). There is no global Redis semaphore yet.
 
-1. Starts embedded Uvicorn (FastAPI) on configurable host/port.
-2. Opens pywebview window loading built-in HTML dashboard (`/dashboard`) or Next.js build if available.
-3. Provides OS integrations: system tray, global hotkeys, clipboard URL detection, native file dialogs, notifications, single-instance lock, crash reporting, auto-update checker.
+### 3.3 Extension rules already in the code
 
-Falls back to browser if pywebview/pythonnet unavailable (common on Python 3.14+).
-
-### 5.4 Web UI (`web/`)
-
-Next.js App Router with pages:
-
-| Route | Status |
-|-------|--------|
-| `/` | Redirects to `/downloads` |
-| `/downloads` | **Not implemented** (nav link exists, no page file) |
-| `/history` | Scaffold — placeholder UI |
-| `/transcripts` | Form component present |
-| `/providers` | Provider listing page |
-| `/settings` | Settings page |
-
-Zustand stores exist for downloads and API connection state; frontend is **early-stage** relative to the mature backend.
+- HTTP routers call services. Services must not call routers.
+- `ProgressBridge` and `EngineDatabaseSync` receive the app and engine through setters so they do not import `api.dependencies` at import time.
+- Cross-tenant access returns 404, not 403, to avoid enumeration.
+- Usage writes go through `api/services/usage_service.py`. Customers cannot `POST` arbitrary ledger events.
+- New site support still implements `BaseMediaProvider` and registers in `src/core/provider_factory.py`. Facebook, Mega, and Dropbox remain enum and YAML entries only.
+- New billable operations need an idempotency key, a reservation story, and a single transaction that publishes the artifact and the ledger row together.
 
 ---
 
-## 6. API Surface Summary
+## 4. Identity, access, and roles
 
-| Router | Prefix | Key Endpoints |
-|--------|--------|---------------|
-| **Health** | `/health` | Liveness, readiness (DB, ffmpeg, yt-dlp checks), disk usage |
-| **Downloads** | `/downloads` | Submit, batch, playlist, pause/resume/cancel, list, download file |
-| **Queue** | `/queue` | Stats, pause/resume/clear queue |
-| **Resolve** | `/resolve` | URL → provider + metadata |
-| **Transcripts** | `/transcripts` | List, extract, languages, get by ID |
-| **Clips** | `/clips` | Extract, validate, download result |
-| **Clips Merge** | `/clips/merge` | Merge clips, status |
-| **Providers** | `/providers` | List registered providers |
-| **Features** | `/features` | Current tier, feature matrix, tier comparison |
-| **Usage** | `/usage` | Daily usage stats, reset |
-| **History** | `/history` | Paginated download history, stats, delete |
-| **Config** | `/config` | Get/update app settings |
-| **WebSocket** | `/ws/progress` | Real-time progress (connection ready; broadcast wiring incomplete) |
+Authentication is deny-by-default. Protected routes use `get_current_user`. Anonymous calls receive 401 and `WWW-Authenticate: Bearer`.
 
----
+| Mechanism | Behavior |
+|-----------|----------|
+| Password | Argon2id, t=3, m=64 MiB, p=4. Length 8–128. Rehash on login when parameters change. |
+| Access token | PyJWT, HS256, 15 minutes. Claims are not trusted for role or tier; those are reloaded from `gid.users`. |
+| Refresh | Rotating refresh tokens. Electron keeps them in the main process via `safeStorage`. The renderer never sees the refresh token. |
+| API keys | `X-API-Key`, stored hashed, scoped, revocable. |
+| Roles | `owner`, `admin`, `member`, plus system-owner for commercial administration. |
+| Database roles | `gid_user` owns schema and runs Alembic. `gid_app` is DML only and is the API/worker login. |
 
-## 7. Data Model
+Auth routes under `/api/v1/auth`: `register`, `verify-email`, `resend-verification`, `login`, `refresh`, `logout`, `me`, `forgot-password`, `reset-password`, `change-password`.
 
-PostgreSQL schema `gid` (SQLite in tests):
+The OpenAPI tag text in `api/main.py` still says authentication is future. That comment is stale. The routes are mounted.
 
-| Table | Purpose |
-|-------|---------|
-| `tenants` | Organizations, tier, settings |
-| `users` | Accounts, roles, tier overrides |
-| `api_keys` | Programmatic access keys |
-| `download_jobs` | Full job lifecycle, progress, file paths, parent/child for playlists |
-| `transcripts` | Extracted transcript content and metadata |
-| `usage_tracking` | Per-user daily counters (downloads, bandwidth) |
-| `app_settings` | Key-value configuration store |
-
-Indexes on status, user, tenant, and parent job relationships for query performance.
+Startup does not seed a default tenant. Seeding is an explicit admin step. The earlier personal-mode system user is not the request path anymore.
 
 ---
 
-## 8. CLI Commands
+## 5. Data architecture
 
-Entry points: `gid` or `grabitdown`
+### 5.1 Engine
 
-| Command | Function |
-|---------|----------|
-| `download` | Single URL download |
-| `playlist` | Playlist download with item selection |
-| `batch` | Multiple URLs from args or file |
-| `info` | Metadata without download |
-| `formats` | List available formats |
-| `transcript` | Extract subtitles |
-| `providers` | List providers |
-| `status` | Active jobs and queue |
-| `config` | Show/validate configuration |
-| `recovery` | Scan/resume incomplete downloads |
-| `features` | Show tier capabilities |
-| `check` | System dependency check |
-| `resolve` | Detect provider for URL |
-| `history` | Download history |
+- PostgreSQL 16, schema `gid` on the SQLAlchemy metadata. SQLite tests use `schema_translate_map` so `gid` becomes the default schema.
+- Alembic is a real dependency. Version table is `gid.alembic_version`.
+- Single head: `c3d4e5f6a7b8` (subscription lifecycle and scheduled transitions).
+- API startup does **not** call `create_all`. It validates that the database revision matches the script head and refuses to boot on mismatch. `create_schema_tables()` exists only as a test helper.
+- `docs/architecture/LIFECYCLE_AND_ROLES.md` still says the expected head is `dd1604fa6959`. The validator computes the head from the scripts. Trust the scripts.
 
-Rich terminal output with progress bars, tables, and formatted sizes/durations.
+Migration chain:
 
----
+`dd1604fa6959` → `0ec360091316` → `16f22eb0a094` → `3f371fba5a49` → `5b89a2d1e4f3` → `3f6397f5179d` → `7e2b1c85a49d` → `8b3c2d1e0f4a` → `9c4d3e2f1a5b` → `a1f2b3c4d5e6` → `b2c3d4e5f6a7` → `c3d4e5f6a7b8`
 
-## 9. Configuration
+### 5.2 Tables
 
-Configuration is layered:
+| Table | Responsibility |
+|-------|----------------|
+| `tenants`, `users` | Organization and account |
+| `pending_registrations` | Email verification before a tenant exists |
+| `auth_sessions`, `consumed_refresh_tokens`, `password_reset_tokens` | Session rotation and recovery |
+| `api_keys` | Hashed programmatic credentials and scopes |
+| `download_jobs` | Download state, progress, playlist parent |
+| `media_work_items` | Durable clip/merge queue, lease, attempts |
+| `media_artifacts` | Stored output, checksum, lifecycle |
+| `transcripts` | Caption payload |
+| `usage_events` | Append-only commercial ledger |
+| `usage_tracking` | Legacy daily counters |
+| `tenant_quotas` | Advisory quota snapshot |
+| `commercial_reservations` | Capacity slots: reserved, active, finalized, released, expired |
+| `commercial_plans`, `commercial_plan_entitlements` | Versioned catalog |
+| `tenant_subscriptions`, `tenant_entitlement_overrides` | What a tenant may do |
+| `scheduled_subscription_transitions` | Future status changes |
+| `commercial_audit_logs` | Operator audit |
+| `app_settings` | Trial days, enforcement mode, other system keys |
 
-1. **`config/default.yaml`** — base settings (download paths, concurrency, provider toggles, resume behavior).
-2. **`config/feature_flags.yaml`** — tier definitions and feature matrix.
-3. **Environment variables** — `GID_*` (app), `GID_API_*` (API), `GID_FFMPEG_LOCATION` (FFmpeg path).
-4. **`.env`** — loaded from project root regardless of working directory.
+Media bytes are files, not rows. Paths must stay under the tenant root.
 
-Key env vars (from `.env.example`):
+### 5.3 Ledger idempotency
 
-- `GID_API_DATABASE_URL` — PostgreSQL or SQLite connection string
-- `GID_DOWNLOAD__OUTPUT_DIRECTORY` — download destination
-- `GID_FFMPEG_LOCATION` — FFmpeg binary directory (required for video+audio merge on Windows)
-- `GID_API_RATE_LIMIT_PER_MINUTE` — API rate limiting
+| Event | Key | When it is written |
+|-------|-----|--------------------|
+| Download | `download:{job_id}` | Successful file stat in engine sync |
+| Clip | `clip:{artifact_id}` | Same transaction as artifact ready |
+| Merge | `merge:{artifact_id}` | Same transaction as artifact ready |
+| Subtitles | `subtitle:{id}` | Caption extraction, separated from AI |
+| AI transcription | `transcription:{id}` | Helper exists; Whisper is not the live pipeline |
 
----
+A replay with the same key and the same quantities is a no-op. A replay with different quantities raises `IdempotencyConflictError` (HTTP 409).
 
-## 10. Testing & Quality
-
-| Metric | Value |
-|--------|-------|
-| **Test files** | 66 Python test modules |
-| **Unit tests** | ~60 files covering engine, providers, API, desktop, CLI, models |
-| **Integration tests** | YouTube info, download, playlist, provider detection (network-required, marked `@integration`) |
-| **Web tests** | Vitest store tests (`web/__tests__/`) |
-| **Lint/format** | ruff |
-| **Type checking** | mypy (dev dependency) |
-| **Verification scripts** | `.verify/` checks, `scripts/api_smoke_test.py`, `scripts/smoke_test.py` |
-
-Test coverage is **strong on the Python core and API**; the Next.js UI has minimal test coverage.
+Outstanding capacity is reserved slots plus active reservation slots plus legacy jobs that have no reservation. Work items are not added on top of their reservation. That formula is the one to preserve if new job types are metered.
 
 ---
 
-## 11. Deployment & Operations
+## 6. Technology inventory
 
-### Development workflow (Makefile targets)
+### 6.1 API and engine (`pyproject.toml`)
 
-```bash
-make install          # pip install -e ".[dev]"
-make db-up            # PostgreSQL + Redis via Docker
-make db-migrate       # alembic upgrade head
-make api-dev          # uvicorn on :8000
-make desktop          # native desktop app
-make test / test-unit / test-integration
-make build-desktop    # PyInstaller packaging
-```
+| Concern | Choice |
+|---------|--------|
+| Language | Python >= 3.11. Legacy native window prefers 3.11 or 3.12 because `pythonnet` often fails on 3.14. |
+| Packaging | Hatchling. Wheel includes `src` and `api`. |
+| HTTP | FastAPI >= 0.115, Uvicorn, websockets |
+| Contracts | Pydantic v2, pydantic-settings, PyYAML, python-dotenv |
+| Data | SQLAlchemy 2 async, asyncpg, aiosqlite, Alembic >= 1.13 |
+| Auth | argon2-cffi, PyJWT with crypto |
+| Cache / limits / wakeup | redis >= 5 |
+| Acquisition | yt-dlp >= 2025.12 |
+| Captions script | indic-transliteration, unidecode |
+| CLI | Click, Rich. Scripts `gid` and `grabitdown` |
+| Media binaries | FFmpeg and ffprobe on `PATH` or `GID_FFMPEG_LOCATION` |
+| Legacy desktop extra | pywebview >= 4 |
+| Dev | pytest, pytest-asyncio, httpx, ruff, mypy |
 
-### External dependencies
+### 6.2 Web (`web/package.json`, private `grabitdown-web` 0.1.0)
 
-- **FFmpeg/ffprobe** — required for video+audio merge, clip operations, Whisper (future).
-- **WebView2 Runtime** — for desktop on Windows.
-- **PostgreSQL** — production persistence (SQLite acceptable for dev/test).
+Next.js **15.5**, React 18, TypeScript 5, Tailwind 3.4, Zustand, sonner, lucide-react, Vitest, Puppeteer-core for browser checks.
 
-### Health/readiness
+Customer routes that exist: `/` (redirects to `/downloads`), `/history`, `/transcripts`, `/providers`, `/settings`. **`/downloads` has no page.** Admin routes that exist: `/admin/login`, `/admin`, `/admin/plans`, `/admin/tenants`, `/admin/audit`, `/admin/scheduler`, `/admin/scheduled-transitions`.
 
-`/api/v1/health/ready` verifies database connectivity, FFmpeg availability, yt-dlp installation, and disk space — suitable for Kubernetes/orchestrator probes.
+The customer shell is still titled GrabItDown. The admin console is the part of Next.js that matches the commercial backend.
 
----
+### 6.3 Electron desktop (`desktop/package.json`, `mediaforge-desktop` 0.1.0)
 
-## 12. Maturity Assessment
+Electron **44.10**, electron-builder, Vite 5, React 18.3, TypeScript 5.6. Windows NSIS x64, `appId` `com.mediaforge.desktop`. ASAR on, Electron fuses applied after pack.
 
-### Production-ready areas
+Renderer views: dashboard, downloads, media library, clip, merge, transcripts, jobs, settings, login. API base used by the desktop design is loopback `http://127.0.0.1:58000/api/v1`. Refresh tokens stay in the main process. Cached media is partitioned by tenant, user, and artifact. Playback uses a custom `mediaforge-media://` protocol rather than handing filesystem paths to the renderer.
 
-- Download engine with queue, concurrency, pause/resume/cancel
-- YouTube provider (metadata, formats, download, playlists)
-- Generic yt-dlp fallback provider
-- Resumable downloads with integrity checks
-- Feature flag / tier system (config-driven)
-- FastAPI with OpenAPI docs, rate limiting, structured error handling
-- Multi-tenant database schema
-- Comprehensive unit test suite
-- CLI with full command set
-- Desktop app with OS integrations
+Python files still sit beside this app (`desktop/app.py`, `dashboard.py`, tray, hotkeys). They are the older pywebview shell. New product function belongs in `desktop/src` and `desktop/electron`, unless the architect explicitly keeps the legacy shell.
 
-### In progress / gaps
+### 6.4 Staging topology (`deploy/docker-compose.staging.yml`)
 
-| Area | Status |
-|------|--------|
-| **Authentication** | Schema exists; enforcement not implemented (personal mode only) |
-| **Web UI** | `/downloads` page missing; history/settings are scaffolds |
-| **WebSocket progress** | Endpoint exists; bridge broadcast is mostly no-op |
-| **Redis** | Provisioned in Docker but not used in application code |
-| **Alembic migrations** | Config present; no migration version files in repo |
-| **Facebook/Mega/Dropbox providers** | Enum + tier flags exist; not implemented |
-| **Whisper transcription** | Tier-configured; integration depth varies |
-| **Multi-connection downloads** | Tier flag exists; not clearly implemented in engine |
+Six services on an isolated bridge, published only to `127.0.0.1`:
 
----
+| Service | Role | Memory limit |
+|---------|------|----------------|
+| Caddy 2.8 | TLS reverse proxy. Ports 8443, 8088, 8089 by default | — |
+| web | Next.js production image | 512 MB |
+| api | FastAPI, port 8000 inside the network | 1 GB |
+| worker | Same API image, `python -m api.workers.media_worker` | 1 GB |
+| postgres 16 | Database `grabitdown_staging`, host port 55433 | 1 GB |
+| redis 7 | AOF, 256 MB, `noeviction` | 256 MB |
 
-## 13. Architectural Strengths
+Caddy’s staging leaf certificate in the October gate report was a 12-hour internal certificate. Treat that PKI as ephemeral. Headless Chromium does not trust the Caddy local CA unless the operator installs it in the OS store. The gate classified browser trust as partial for that reason.
 
-1. **Clean separation** — Core engine is surface-agnostic; CLI, API, and desktop all consume the same `GrabItDown` facade.
-2. **Plugin provider model** — Easy to add site-specific providers without touching the engine.
-3. **Tier-based monetization ready** — Feature gate + usage tracker + YAML tier config provide a clear path to SaaS.
-4. **Resilience built in** — Part files, network monitor, retry, state persistence, disk guard.
-5. **Dual persistence strategy** — In-memory engine for performance + async DB sync for durability.
-6. **Multiple deployment surfaces** — Same backend powers API-only, desktop, CLI, and future web SaaS.
+Private VPS deployment and public commercial release were **not authorized** at that gate. Later commits (`09b2dc3`, `a1bf1e8`) advanced admin bootstrap and staging preflight. They do not, by themselves, authorize a public launch.
 
 ---
 
-## 14. Recommended Architect Discussion Points
+## 7. API surface an enhancement should extend
 
-1. **Auth strategy** — JWT vs API keys vs OAuth; when to enforce vs keep personal mode.
-2. **Web UI completion** — Priority for `/downloads` with WebSocket progress vs desktop-first.
-3. **Redis role** — Job queue offload, rate limiting, WebSocket pub/sub, or session store.
-4. **Migration strategy** — Alembic baseline migration needed before production DB deploys.
-5. **Horizontal scaling** — Current engine is in-process singleton; scaling requires job queue (Celery/RQ/Redis) and shared storage.
-6. **Naming alignment** — MediaForge (repo) vs GrabItDown (product) — clarify for stakeholders.
-7. **Compliance** — Media downloading has legal/ToS implications per provider; architecture should document allowed use cases.
+Base path `/api/v1`. Contract: `/openapi.json`.
 
----
-
-## 15. Repository Structure (Top Level)
-
-```
-MediaForge/
-├── api/           # FastAPI REST + WebSocket API
-├── src/           # Core download engine, providers, CLI
-├── desktop/       # Native desktop application
-├── web/           # Next.js frontend
-├── config/        # YAML configuration + feature flags
-├── docker/        # PostgreSQL + Redis compose
-├── tests/         # Unit + integration tests
-├── scripts/       # Smoke tests, demos
-├── requirements/  # pip requirements (base, dev)
-├── pyproject.toml # Package definition (name: grabitdown)
-└── Makefile       # Dev workflow commands
-```
+| Area | Prefix | Notes |
+|------|--------|-------|
+| Health | `/health` | Liveness and readiness probes |
+| Auth | `/auth` | Registration through password change |
+| API keys | `/api-keys` | Lifecycle and commercial API quota hooks |
+| Downloads | `/downloads` | In-process engine |
+| Queue | `/queue` | In-process queue controls |
+| Resolve / providers | `/resolve`, `/providers` | Metadata and registry |
+| Jobs | `/jobs` | Durable clip, merge, cancel, poll |
+| Clips | `/clips` | Extract, validate, merge, download bytes |
+| Artifacts | `/artifacts` | Tenant-scoped stored media |
+| Transcripts | `/transcripts` | YouTube captions |
+| Usage | `/usage` | Ledger reads. Public event injection is forbidden |
+| History | `/history` | Download history |
+| Features | `/features` | Legacy tier matrix, authenticated |
+| Config | `/config` | Settings |
+| WebSocket | `/ws/progress` | Tenant-filtered progress broadcast |
+| Commercial admin | `/admin` | Plans, publish, entitlements, subscriptions, trial setting, enforcement mode, audit, scheduler |
 
 ---
 
-This report reflects the codebase as it exists today. The backend and engine are substantially complete for a v0.1 media downloader platform; the primary gaps are authentication enforcement, web UI completion, and production infrastructure wiring (migrations, Redis, WebSocket broadcast).
+## 8. Security invariants to preserve
+
+| Invariant | Where it lives |
+|-----------|----------------|
+| No anonymous product routes except explicit probes and docs | `get_current_user` |
+| Identity from token plus database row | `api/dependencies.py`, `api/security/` |
+| SSRF and redirect protection on yt-dlp | `api/security/url_policy.py` |
+| Tenant path confinement | `api/security/media_storage.py` |
+| Redis rate limit fails closed when configured for staging | `api/middleware/rate_limiter.py` |
+| Worker and API run as non-root in the container images | deploy Dockerfiles |
+| Usage and artifact completion share one transaction | `complete_job_and_artifact_atomic` |
+| Fenced workers cannot bill after losing a lease | same transaction checks `claimed_by` and `attempt_count` |
+| Electron renderer has no Node integration and no refresh token | `desktop/electron/preload.ts` |
+
+Legal constraint: downloading from YouTube and other sites is restricted by those services’ terms and by copyright. The SSRF guard is not a rights check. An enterprise rollout needs an allowed-use policy before generic-site, Facebook, Mega, or Dropbox support is marketed.
+
+---
+
+## 9. Quality and operations
+
+- Tests live under `tests/unit` and `tests/integration`, including PostgreSQL concurrency evidence and commercial admin scenarios. Integration tests marked `integration` need network for YouTube.
+- Web tests use Vitest. Desktop has typecheck (`tsc` for renderer and Electron).
+- Lint is ruff. mypy is a dev dependency.
+- Observability today is structured-enough request logs, health checks, worker heartbeat file `/tmp/worker_heartbeat`, and commercial audit rows. There is no metrics or tracing backend in the compose file.
+- Local dev database compose remains `docker/docker-compose.dev.yml` (Postgres and Redis). Staging is `deploy/docker-compose.staging.yml`. They are different topologies. Do not point staging rehearsal at the developer database.
+
+---
+
+## 10. Enhancement agenda
+
+Ordered so new function lands on the plane that can actually run it.
+
+### P0 — Make the product coherent before adding capabilities
+
+1. **Declare the customer client.** Electron already implements download, library, clip, merge, transcripts, and jobs. Next.js customer `/downloads` does not exist. Either build that page against the existing API, or remove the customer nav and keep Next.js as the admin/staging UI only.
+2. **Collapse the commercial catalogs.** Choose `gid.commercial_plans` as the only offer. Teach `FeatureGate` to read entitlements, or stop consulting `feature_flags.yaml` on the request path. Leave the YAML in place only as a migration shim with a deletion date.
+3. **Align names and versions.** Customer string, Python `__version__`, Electron `version`, and the staging tag should be one scheme. GrabItDown can remain the package import name.
+4. **Correct stale architecture notes** that still cite Alembic head `dd1604fa6959`, personal-mode auth, or a missing WebSocket broadcast. `ProgressBridge._broadcast` now filters by tenant. The October personal-mode brief does not describe this tree.
+
+### P1 — Functional work the domain already has seams for
+
+5. **Put downloads on the durable plane if the product must survive API restarts.** Today a restart drops the in-memory queue. The worker pattern (lease, fencing, idempotent usage) is the template. Moving downloads there is a project, not a flag.
+6. **Quota rollout.** Run `shadow` on a pilot tenant, read `commercial_quota_would_block` audit rows, then `enforce` for that tenant only. Do not flip the global mode to `enforce` with an empty allowlist and expect a behavior change: empty allowlist enforces nobody.
+7. **Whisper.** `record_transcription_usage` and tier model sizes exist. There is still no speech engine on the worker. Add it as a new `media_work_items` job type with duration caps, its own idempotency key, and a process limit. Do not run a large model on the download thread pool.
+8. **Providers.** YouTube and generic yt-dlp are implemented. New providers implement `BaseMediaProvider` and must pass the egress guard and the entitlement allow-list.
+
+### P2 — Only after commercial sign-off
+
+9. Publish a plan version with an approved `price_cents`, then integrate a payment provider. Until then, trials, admin assignment, and `legacy_active` grandfathering are the access mechanisms.
+10. Hosted deployment. The staging compose binds to loopback and uses an internal CA. A VPS needs real DNS, a trusted certificate, secret injection, backup of Postgres and the media volume, and a decision on shared filesystem versus object storage. The worker and API must see the same tenant directories.
+11. Horizontal API scale. A second API replica is a second download engine. Scale the worker first. Scale the API download plane only after downloads are durable, or pin downloads to one replica.
+
+---
+
+## 11. Decisions required from the architect
+
+| Decision | What the code already does | Consequence |
+|----------|----------------------------|-------------|
+| Customer UI | Electron is complete. Next customer shell is not. Admin Next pages exist. | Building both customer UIs doubles every new workflow. |
+| Download durability | In-process threads plus a database mirror | Restart loses queued downloads. Clips do not have this flaw. |
+| Entitlement source | YAML gate and PostgreSQL plans both exist | Features will ship “on” in one system and “off” in the other. |
+| Enforcement | Default `disabled`, allowlist empty, legacy tenants exempt | Metering can be correct while customers are never blocked. |
+| Payments | Explicitly absent | Price fields are governance data, not charges. |
+| Desktop lineage | Electron and pywebview share `desktop/` | Install docs that only mention pywebview describe the legacy shell. |
+| Release scope | Private staging gate passed with warnings. Public release not authorized. | Functional work can continue locally. A public launch is a separate gate. |
+| Allowed media sources | yt-dlp generic provider can see many sites | Product policy has to narrow that before marketing. |
+
+---
+
+## 12. Where to read next
+
+| Topic | Document |
+|-------|----------|
+| Module boundaries and service contracts | `docs/architecture/MODULAR_MONOLITH.md` |
+| Auth, Argon2id, JWT, tenant isolation | `docs/architecture/API_SECURITY.md` |
+| Plans, trials, legacy reconciliation | `docs/architecture/COMMERCIAL_PLANS_AND_ENTITLEMENTS.md` |
+| Quota modes and the single-slot formula | `docs/architecture/COMMERCIAL_QUOTA_ENFORCEMENT.md` |
+| Worker leases and cancellation | `docs/architecture/BACKGROUND_WORKERS.md` |
+| Schema and Alembic | `docs/architecture/DATABASE_MIGRATIONS.md` |
+| Electron security model | `docs/architecture/ELECTRON_DESKTOP.md` |
+| Staging qualification and what is not authorized | `docs/architecture/FINAL_PRIVATE_STAGING_RELEASE_GATE.md` |
+| URL and storage safety | `docs/architecture/MEDIA_INPUT_SECURITY.md`, `MEDIA_BACKUP_RETENTION.md` |
+
+Treat those documents as design records of the milestones that produced them. Re-check any revision id, version tag, or “not implemented” sentence against the tree before using it as a build instruction.
+
+---
+
+## 13. Bottom line
+
+Extend the FastAPI services, the `gid` schema, and the Electron client. Meter new work through reservations and `usage_events`. Run heavy media on the worker, not on the request thread.
+
+Do not add customer features on the Next.js `/downloads` link, the YAML Platinum tier, the pywebview shell, or a payment integration until the decisions in section 11 are made. The platform can already download, clip, merge, caption, authenticate, isolate tenants, and account for usage. The enhancement risk is splitting that behavior across two catalogs, two job runners, and two desktops, not a lack of domain model.
